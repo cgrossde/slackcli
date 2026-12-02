@@ -101,7 +101,7 @@ func Forward(args []string, flags ForwardFlags) (string, error) {
 		return "", err
 	}
 
-	client := slack.NewClient(entry.Token, entry.Cookie)
+	client := newSessionClient(entry)
 
 	// Resolve destination channel name to ID if needed.
 	dstChannelID := flags.To

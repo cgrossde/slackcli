@@ -136,7 +136,7 @@ func Search(query string, flags SearchFlags) (string, error) {
 		return "", err
 	}
 
-	client := slack.NewClient(entry.Token, entry.Cookie)
+	client := newSessionClient(entry)
 
 	cache, err := slack.NewUserCache(workspace, client)
 	if err != nil {

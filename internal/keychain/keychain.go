@@ -34,13 +34,17 @@ const (
 
 // Entry is the credential record stored for one workspace.
 type Entry struct {
-	Workspace      string    `json:"workspace"`
-	Token          string    `json:"token"`
-	Cookie         string    `json:"cookie"`
-	SavedAt        time.Time `json:"saved_at"`
-	EnterpriseID   string    `json:"enterprise_id,omitempty"`
-	TeamID         string    `json:"team_id,omitempty"`         // workspace team ID (T…); used to build slack:// deep links
-	GridWorkspaces []string  `json:"grid_workspaces,omitempty"` // domains of sibling workspaces on Enterprise Grid
+	Workspace          string     `json:"workspace"`
+	Token              string     `json:"token"`
+	Cookie             string     `json:"cookie"`
+	DBDCookie          string     `json:"dbd_cookie,omitempty"`
+	DBDCookieDomain    string     `json:"dbd_cookie_domain,omitempty"`
+	DBDCookiePath      string     `json:"dbd_cookie_path,omitempty"`
+	DBDCookieExpiresAt *time.Time `json:"dbd_cookie_expires_at,omitempty"`
+	SavedAt            time.Time  `json:"saved_at"`
+	EnterpriseID       string     `json:"enterprise_id,omitempty"`
+	TeamID             string     `json:"team_id,omitempty"`         // workspace team ID (T…); used to build slack:// deep links
+	GridWorkspaces     []string   `json:"grid_workspaces,omitempty"` // domains of sibling workspaces on Enterprise Grid
 }
 
 // ErrNotFound is returned when no credential exists for the requested workspace.

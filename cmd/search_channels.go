@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"strings"
 
-
 	"github.com/cgrossde/slackcli/internal/slack"
 )
 
@@ -37,7 +36,7 @@ func searchChannels(query string, flags SearchFlags) (string, error) {
 		count = 100
 	}
 
-	client := slack.NewClient(entry.Token, entry.Cookie)
+	client := newSessionClient(entry)
 	results, err := client.SearchChannels(context.Background(), workspace, query, count)
 	if err != nil {
 		return "", fmt.Errorf("searching channels: %w", err)

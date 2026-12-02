@@ -208,7 +208,7 @@ func buildChannelByNameLink(name string, flags OpenFlags) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	client := slack.NewClient(entry.Token, entry.Cookie)
+	client := newSessionClient(entry)
 	channelID, err := resolveChannelName(client, ws, name)
 	if err != nil {
 		return "", fmt.Errorf("open: %w", err)
@@ -230,7 +230,7 @@ func buildUserLink(handle string, flags OpenFlags) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	client := slack.NewClient(entry.Token, entry.Cookie)
+	client := newSessionClient(entry)
 	userID, err := resolveUserHandle(client, ws, handle)
 	if err != nil {
 		return "", fmt.Errorf("open: %w", err)
@@ -338,7 +338,7 @@ func teamIDFor(workspace string) (string, error) {
 	if entry.TeamID != "" {
 		return entry.TeamID, nil
 	}
-	client := slack.NewClient(entry.Token, entry.Cookie)
+	client := newSessionClient(entry)
 	teamID, err := client.TeamID(context.Background(), resolved)
 	if err != nil {
 		return "", fmt.Errorf("team ID for %s: %w", resolved, err)

@@ -294,7 +294,7 @@ func historyConnect(flagWorkspace, urlWorkspace string) (workspace string, clien
 		return "", nil, nil, err
 	}
 
-	client = slack.NewClient(entry.Token, entry.Cookie)
+	client = newSessionClient(entry)
 	cache, err = slack.NewUserCache(workspace, client)
 	if err != nil {
 		return "", nil, nil, fmt.Errorf("opening user cache: %w", err)
@@ -330,7 +330,7 @@ func historyFetch(args []string, flags HistoryFlags) (resolvedWS string, channel
 		if cachedWS, ok := cc.Get(channelArg); ok && cachedWS != resolvedWS {
 			_, cachedEntry, cacheErr := loadCredentials(cachedWS)
 			if cacheErr == nil {
-				cachedClient := slack.NewClient(cachedEntry.Token, cachedEntry.Cookie)
+				cachedClient := newSessionClient(cachedEntry)
 				res, histErr := cachedClient.GetHistory(channelArg, params)
 				if histErr == nil {
 					cachedCache, _ := slack.NewUserCache(cachedWS, cachedClient)
@@ -378,7 +378,7 @@ func historyFetch(args []string, flags HistoryFlags) (resolvedWS string, channel
 		if loadErr != nil {
 			continue
 		}
-		sibClient := slack.NewClient(sibEntry.Token, sibEntry.Cookie)
+		sibClient := newSessionClient(sibEntry)
 		sibResult, sibErr := sibClient.GetHistory(channelID, params)
 		if sibErr == nil {
 			if cc != nil {

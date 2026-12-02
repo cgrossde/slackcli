@@ -1,10 +1,15 @@
 package slack
 
 import (
+	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
+
+	gorilla "github.com/gorilla/websocket"
 )
 
 // TestParseEvent verifies that wsRaw unmarshals correctly and that
@@ -103,7 +108,6 @@ func TestParseEvent(t *testing.T) {
 			if err := json.Unmarshal([]byte(tt.json), &raw); err != nil {
 				t.Fatalf("unmarshal: %v", err)
 			}
-
 
 			// Apply same logic as ReadEvent.
 			channel := raw.Channel
@@ -269,4 +273,41 @@ func mentionSlicesEqual(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+func TestDialWebSocketRenewsRejectedHandshake(t *testing.T) {
+	provider := &fakeSessionProvider{
+		current:   SessionCredentials{Workspace: "acme.slack.com", Cookie: "old-d", DBDCookie: "old-dbd"},
+		refreshed: SessionCredentials{Workspace: "acme.slack.com", Cookie: "new-d", DBDCookie: "new-dbd"},
+	}
+	attempts := 0
+	upgrader := gorilla.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		attempts++
+		if attempts == 1 {
+			http.Error(response, "expired", http.StatusForbidden)
+			return
+		}
+		if got := request.Header.Get("Cookie"); got != "d=new-d; dbd=new-dbd" {
+			t.Errorf("retry Cookie = %q, want refreshed cookies", got)
+		}
+		connection, err := upgrader.Upgrade(response, request, nil)
+		if err != nil {
+			t.Errorf("upgrade: %v", err)
+			return
+		}
+		_ = connection.Close()
+	}))
+	t.Cleanup(server.Close)
+
+	client := &Client{session: provider}
+	wsURL := "ws" + strings.TrimPrefix(server.URL, "http")
+	connection, err := client.DialWebSocket(context.Background(), wsURL)
+	if err != nil {
+		t.Fatalf("DialWebSocket: %v", err)
+	}
+	_ = connection.Close()
+	if provider.refreshCalls != 1 {
+		t.Fatalf("refresh calls = %d, want 1", provider.refreshCalls)
+	}
 }

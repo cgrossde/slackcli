@@ -5,7 +5,7 @@ Before writing any code, read `CODING-INSTRUCTIONS.md`.
 
 ## Project purpose
 
-`slackcli` is a Unix CLI tool that gives an AI agent programmatic access to Slack — reading messages, searching, posting — using browser-extracted credentials (xoxc token + xoxd cookie). No Slack app or bot token required.
+`slackcli` is a Unix CLI tool that gives an AI agent programmatic access to Slack — reading messages, searching, posting — using browser-extracted credentials (xoxc token plus `d` and optional DBSC-bound `dbd` cookies). No Slack app or bot token required.
 
 The intended caller is an LLM agent. Every design decision must serve that caller first.
 
@@ -16,8 +16,8 @@ The intended caller is an LLM agent. Every design decision must serve that calle
 | Command | Flags | Description |
 |---|---|---|
 | `auth login` | `--workspace` (required) | Open a Chromium-based browser (Chrome/Edge/Chromium/Brave via CDP), extract credentials, save to Keychain |
-| `auth reauth` | `--workspace` (required) | Delete existing credentials then re-login |
-| `auth status` | `--workspace` (optional) | Verify saved tokens via `auth.test` |
+| `auth reauth` | `--workspace` (required) | Re-login interactively and replace credentials only after Slack validates them; fallback when automatic DBSC renewal cannot recover |
+| `auth status` | `--workspace` (optional) | Passively verify saved credentials via `auth.test`; report whether DBSC was detected and the saved `dbd` lifetime |
 | `auth logout` | `--workspace` (required) | Remove Keychain entry |
 | `auth default` | `--workspace` (optional) | Get or set the default workspace |
 | `auth workspaces` | `--workspace` (optional) | List Enterprise Grid sibling workspaces; backfills grid metadata in Keychain |
@@ -79,10 +79,10 @@ See `ARCHITECTURE.md` §"JSON Output Mode" for the full design rationale and per
 
 Two-layer model — see `ARCHITECTURE.md` for the full design rationale.
 
-- **Layer 1** (`cmd/`, `internal/slack/`): executes, returns `(string, error)`, no truncation or annotation
+- **Layer 1** (`cmd/`, `internal/session/`, `internal/slack/`): executes, renews DBSC browser sessions when required, and returns `(string, error)` with no output annotation
 - **Layer 2** (`internal/output/`, wired in `main.go`): overflow, footer, stderr attachment
 
-Implementation internals (HTTP client, TLS fingerprinting, keychain storage, Cobra wiring, `errAlreadyPresented` sentinel): `docs/internals.md`.
+Implementation internals (HTTP client, automatic DBSC renewal, TLS fingerprinting, keychain storage, Cobra wiring, `errAlreadyPresented` sentinel): `docs/internals.md`.
 
 ---
 
@@ -97,7 +97,7 @@ The correct boundary for Layer 1 tests is the **first deterministic failure that
 - Write-allowlist rejection — safe; fired inside `ForwardMessage`/`SendMessage`/etc. before any API call, and the channel ID can be chosen to guarantee rejection (e.g. `CNOTALLOWD`).
 - Do NOT use a real allowlisted channel as `--to`/`--channel` in a test and rely on workspace resolution failing; a populated keychain will silently pass that step and make a real API call.
 
-When you need to test behaviour that requires credentials or a Slack API response, use a local `httptest.Server` and `slack.NewClient("xoxc-test", "xoxd-test", slackgo.OptionAPIURL(srv.URL+"/"))` — see `internal/slack/send_test.go` for the pattern. Never test against the real keychain or the real Slack API.
+When you need to test behaviour that requires credentials or a Slack API response, use a local `httptest.Server` and `slack.NewClient("xoxc-test", "xoxd-test", "", slackgo.OptionAPIURL(srv.URL+"/"))` — see `internal/slack/send_test.go` for the pattern. Never test against the real keychain or the real Slack API.
 
 Checklist before a command is considered complete:
 
@@ -145,6 +145,7 @@ Rules:
 - `docs/search.md` — search command
 - `docs/internals.md` — HTTP client, TLS fingerprinting, Cobra wiring, keychain
 - `docs/live.md` — live command
+- `docs/websocket.md` — WebSocket gateway protocol and automatic DBSC renewal
 - `docs/activity.md` — activity command
 - `docs/send.md` — send command
 - `docs/react.md` — react command

@@ -73,9 +73,7 @@ func sendJSONReply(w http.ResponseWriter, v any) {
 
 // newSendClient creates a *Client pointed at srv.
 func newSendClient(srv *httptest.Server) *Client {
-	return NewClient("xoxc-test", "xoxd-test",
-		slackgo.OptionAPIURL(srv.URL+"/"),
-	)
+	return NewClient("xoxc-test", "xoxd-test", "", slackgo.OptionAPIURL(srv.URL+"/"))
 }
 
 // ---------------------------------------------------------------------------
@@ -83,7 +81,7 @@ func newSendClient(srv *httptest.Server) *Client {
 // ---------------------------------------------------------------------------
 
 func TestSendMessage_notAllowed(t *testing.T) {
-	c := NewClient("xoxc-test", "xoxd-test")
+	c := NewClient("xoxc-test", "xoxd-test", "")
 	_, _, err := c.SendMessage("CNOTALLOWD", "hello", "", false)
 	if err == nil {
 		t.Fatal("expected error for non-whitelisted channel, got nil")
@@ -164,7 +162,7 @@ func TestSendMessage_apiError(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestAddReaction_notAllowed(t *testing.T) {
-	c := NewClient("xoxc-test", "xoxd-test")
+	c := NewClient("xoxc-test", "xoxd-test", "")
 	err := c.AddReaction("CNOTALLOWD", "1234.567890", "thumbsup")
 	if err == nil {
 		t.Fatal("expected error for non-whitelisted channel, got nil")
@@ -227,7 +225,7 @@ func TestAddReaction_apiError(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestRemoveReaction_notAllowed(t *testing.T) {
-	c := NewClient("xoxc-test", "xoxd-test")
+	c := NewClient("xoxc-test", "xoxd-test", "")
 	err := c.RemoveReaction("CNOTALLOWD", "1234.567890", "thumbsup")
 	if err == nil {
 		t.Fatal("expected error for non-whitelisted channel, got nil")
@@ -290,7 +288,7 @@ func TestRemoveReaction_apiError(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestDeleteMessage_notAllowed(t *testing.T) {
-	c := NewClient("xoxc-test", "xoxd-test")
+	c := NewClient("xoxc-test", "xoxd-test", "")
 	_, _, err := c.DeleteMessage("CNOTALLOWD", "1234567890.123456")
 	if err == nil {
 		t.Fatal("expected error for non-whitelisted channel, got nil")
@@ -429,7 +427,7 @@ func TestSendMessage_defaultDoesNotDisableUnfurl(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestForwardMessage_notAllowed(t *testing.T) {
-	c := NewClient("xoxc-test", "xoxd-test")
+	c := NewClient("xoxc-test", "xoxd-test", "")
 	_, _, err := c.ForwardMessage("myorg.slack.com", "C0B3PCPL0CF", "1234567890.123456", "CNOTALLOWD", "", false)
 	if err == nil {
 		t.Fatal("expected error for non-whitelisted destination, got nil")

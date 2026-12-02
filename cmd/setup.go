@@ -68,7 +68,7 @@ func NewSetupCmd(out io.Writer, loginFn LoginFunc, skillContent []byte) *cobra.C
 			entries, _, _ := keychain.List()
 			alreadyLoggedIn := false
 			for _, e := range entries {
-				if at, err := slack.NewClient(e.Token, e.Cookie).AuthTest(); err == nil && at.OK {
+				if at, err := slack.NewClient(e.Token, e.Cookie, e.DBDCookie).AuthTest(); err == nil && at.OK {
 					fmt.Fprintf(out, "✓ Already logged in (%s, user: %s)\n", e.Workspace, at.User)
 					alreadyLoggedIn = true
 					break

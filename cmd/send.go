@@ -127,7 +127,7 @@ func Send(args []string, flags SendFlags, stdin io.Reader) (string, error) {
 		return "", err
 	}
 
-	client := slack.NewClient(entry.Token, entry.Cookie)
+	client := newSessionClient(entry)
 
 	// Resolve channel name to ID if the caller passed a name (e.g. "general").
 	if !looksLikeChannelID(channelID) {

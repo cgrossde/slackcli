@@ -20,9 +20,9 @@ message event.
 The command runs until you press `Ctrl+C` (SIGINT) or it receives SIGTERM.
 On exit, the standard presenter footer is written: `[exit:0 | 4m23s]`.
 
-On WebSocket disconnect, the command automatically retries up to 3 times with
-exponential backoff (1 s, 3 s, 9 s). If all retries fail, the command exits
-non-zero.
+On WebSocket disconnect, the command automatically retries up to 3 times with exponential backoff (1 s, 3 s, 9 s). Before the initial connection and each reconnect, it checks the saved DBSC cookie. A known `dbd` within two minutes of expiry is renewed through headless Chromium. A WebSocket HTTP 403 triggers one forced renewal and one handshake retry. A healthy connection is not interrupted only because the saved cookie reaches its expiry.
+
+If all reconnect attempts fail, the command exits non-zero. Interactive authentication is needed only when automatic renewal reports an `auth reauth` recovery command.
 
 Credentials must already be saved:
 
@@ -166,15 +166,13 @@ slackcli live types
 
 ## Architecture notes
 
-**Gateway URL**: `client.userBoot` is called once at startup with the xoxc
-token and xoxd cookie. The response contains a `workspaces` array; the team ID
-for the requested workspace is extracted and used to build the WebSocket URL:
+**Gateway URL**: `client.userBoot` is called once at startup with the saved xoxc token and current browser cookies. Automatic renewal may run before this request. The response contains a `workspaces` array; the team ID for the requested workspace is extracted and used to build the WebSocket URL:
 
 ```
 wss://wss-primary.slack.com/?token=<xoxc>&gateway_server=<team_id>
 ```
 
-The gateway URL is reused across reconnects — no re-fetch needed.
+The gateway URL is reused across reconnects. Each reconnect obtains current d/dbd cookies from the session coordinator before the WebSocket handshake.
 
 **Event filtering**: the WebSocket layer uses an allowlist
 (`slack.AllowedEventTypes`). Any event type not in the list — including
@@ -204,5 +202,4 @@ The thread root fetch happens on every reply event that passes other filters; th
 **Channel names**: displayed as-is from the event payload where present;
 falls back to the raw channel ID otherwise.
 
-**TLS**: the WebSocket connection uses the same uTLS Chrome fingerprint as the
-HTTP client, with the xoxd cookie injected on the upgrade request.
+**TLS and session cookies**: the WebSocket connection uses the same uTLS Chrome fingerprint as the HTTP client. The upgrade request sends `d` and, for a DBSC session, `dbd`. A Slack HTTP 403 renews the browser session and retries the handshake once.

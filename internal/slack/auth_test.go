@@ -17,11 +17,8 @@ func newTestClient(t *testing.T, handler http.Handler) (*Client, *httptest.Serve
 	t.Helper()
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)
-	httpClient := newPlainCookieClient("xoxd-test")
-	c := NewClient("xoxc-test", "xoxd-test",
-		slackgo.OptionHTTPClient(httpClient),
-		slackgo.OptionAPIURL(srv.URL+"/"),
-	)
+	httpClient := newPlainCookieClient("xoxd-test", "")
+	c := NewClient("xoxc-test", "xoxd-test", "", slackgo.OptionHTTPClient(httpClient), slackgo.OptionAPIURL(srv.URL+"/"))
 	return c, srv
 }
 
@@ -105,5 +102,38 @@ func TestAuthTest_cookieInjected(t *testing.T) {
 	}
 	if gotCookie != "d=xoxd-test" {
 		t.Errorf("Cookie header: got %q, want %q", gotCookie, "d=xoxd-test")
+	}
+}
+
+func TestAuthTest_dbdCookieInjected(t *testing.T) {
+	var gotCookie string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotCookie = r.Header.Get("Cookie")
+		writeJSON(w, map[string]any{"ok": true})
+	}))
+	t.Cleanup(srv.Close)
+
+	httpClient := newPlainCookieClient("xoxd-test", "bound-session")
+	c := NewClient("xoxc-test", "xoxd-test", "bound-session",
+		slackgo.OptionHTTPClient(httpClient),
+		slackgo.OptionAPIURL(srv.URL+"/"),
+	)
+	if _, err := c.AuthTest(); err != nil {
+		t.Fatalf("AuthTest() error = %v", err)
+	}
+	if gotCookie != "d=xoxd-test; dbd=bound-session" {
+		t.Errorf("Cookie header = %q, want d and dbd cookies", gotCookie)
+	}
+}
+
+func TestAuthTest_unreachableReturnsError(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	url := srv.URL
+	srv.Close() // nothing listens any more: a transport failure, not a Slack answer
+
+	c := NewClient("xoxc-test", "xoxd-test", "", slackgo.OptionHTTPClient(newPlainCookieClient("xoxd-test", "")), slackgo.OptionAPIURL(url+"/"))
+	result, err := c.AuthTest()
+	if err == nil {
+		t.Fatalf("AuthTest() = %+v, want transport error", result)
 	}
 }

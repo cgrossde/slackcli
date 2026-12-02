@@ -1,7 +1,7 @@
 // Package slack provides a Slack Web API client that authenticates with
-// browser-extracted credentials (xoxc token + xoxd cookie) rather than a bot
-// token. It wraps github.com/slack-go/slack and injects the required xoxd
-// cookie on every request via a custom http.Client.
+// browser-extracted credentials rather than a bot token. It wraps
+// github.com/slack-go/slack and injects Slack's d and optional DBSC-bound dbd
+// cookies on every request.
 package slack
 
 import (
@@ -24,24 +24,53 @@ const chromeUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/53
 // Client calls the Slack Web API using browser session credentials.
 type Client struct {
 	api        *slackgo.Client
-	token      string       // xoxc token, retained for edge API calls
-	cookie     string       // xoxd cookie value, retained for WebSocket dial
-	httpClient *http.Client // shared transport used for both slack-go and edge API
+	token      string          // xoxc token, retained for edge API calls
+	cookie     string          // d cookie value, retained for static WebSocket dial
+	dbdCookie  string          // optional DBSC-bound cookie, retained for static WebSocket dial
+	httpClient *http.Client    // shared transport used for both slack-go and edge API
+	session    SessionProvider // optional automatic DBSC renewal source
 }
 
-// NewClient creates a client for the given xoxc token and xoxd cookie value.
-// The client uses a uTLS transport that emulates Chrome's TLS ClientHello and
-// HTTP/2 framing to avoid session revocation from TLS/HTTP fingerprinting.
-// opts are passed through to slack.New and are intended for testing
-// (e.g. slack.OptionAPIURL to redirect to a test server).
-func NewClient(token, cookie string, opts ...slackgo.Option) *Client {
+// NewClient creates a client for the given xoxc token, d cookie value, and
+// optional DBSC-bound dbd cookie value. The client uses a uTLS transport that
+// emulates Chrome's TLS ClientHello and HTTP/2 framing to avoid session
+// revocation from TLS/HTTP fingerprinting. opts are passed through to slack.New
+// and are intended for tests, for example slack.OptionAPIURL.
+func NewClient(token, cookie, dbdCookie string, opts ...slackgo.Option) *Client {
 	cookies := []*http.Cookie{{
 		Name:   "d",
 		Value:  cookie,
 		Domain: ".slack.com",
 		Path:   "/",
 	}}
+	if dbdCookie != "" {
+		cookies = append(cookies, &http.Cookie{
+			Name:   "dbd",
+			Value:  dbdCookie,
+			Domain: ".slack.com",
+			Path:   "/",
+		})
+	}
 
+	httpClient, err := newFingerprintClient(cookies)
+	if err != nil {
+		// Fallback: uTLS setup failed (unsupported platform). Use a plain
+		// cookie transport so browser-session cookies are still injected.
+		httpClient = newPlainCookieClient(cookie, dbdCookie)
+		httpClient.Transport = newChromeHeaderTransport(httpClient.Transport)
+	}
+
+	allOpts := append([]slackgo.Option{slackgo.OptionHTTPClient(httpClient)}, opts...)
+	return &Client{
+		api:        slackgo.New(token, allOpts...),
+		token:      token,
+		cookie:     cookie,
+		dbdCookie:  dbdCookie,
+		httpClient: httpClient,
+	}
+}
+
+func newFingerprintClient(cookies []*http.Cookie) (*http.Client, error) {
 	httpClient, err := chttp.New(
 		"https://slack.com",
 		cookies,
@@ -49,24 +78,11 @@ func NewClient(token, cookie string, opts ...slackgo.Option) *Client {
 		chttp.WithUserAgent(chromeUA),
 	)
 	if err != nil {
-		// Fallback: uTLS setup failed (unsupported platform). Use a plain
-		// cookieTransport so cookie injection still works.
-		httpClient = newPlainCookieClient(cookie)
+		return nil, err
 	}
-
-	// Wrap the transport to inject Chrome's sec-ch-ua / sec-fetch-* headers on
-	// every request. These are sent by real Chrome but omitted by Go's http
-	// package; their absence is a signal for bot-detection heuristics.
 	httpClient.Transport = newChromeHeaderTransport(httpClient.Transport)
 	httpClient.Timeout = 15 * time.Second
-
-	allOpts := append([]slackgo.Option{slackgo.OptionHTTPClient(httpClient)}, opts...)
-	return &Client{
-		api:        slackgo.New(token, allOpts...),
-		token:      token,
-		cookie:     cookie,
-		httpClient: httpClient,
-	}
+	return httpClient, nil
 }
 
 // NewClientWithHTTP creates a Client using a caller-supplied http.Client.
@@ -97,27 +113,31 @@ func newChromeHeaderTransport(rt http.RoundTripper) http.RoundTripper {
 	return ft
 }
 
-// cookieTransport wraps an http.RoundTripper and injects the xoxd session
-// cookie on every outbound request.
+// cookieTransport wraps an http.RoundTripper and injects the browser-session
+// cookies on every outbound request.
 type cookieTransport struct {
-	base   http.RoundTripper
-	cookie string // bare xoxd value, e.g. "xoxd-abc123"
+	base         http.RoundTripper
+	cookieHeader string
 }
 
 func (t *cookieTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	r := req.Clone(req.Context())
-	r.Header.Set("Cookie", "d="+t.cookie)
+	r.Header.Set("Cookie", t.cookieHeader)
 	return t.base.RoundTrip(r)
 }
 
-// newPlainCookieClient returns a plain http.Client with cookie injection via
-// cookieTransport. Used as a fallback when uTLS initialisation fails.
-func newPlainCookieClient(cookie string) *http.Client {
+// newPlainCookieClient returns a plain http.Client with browser-session cookie
+// injection. Used as a fallback when uTLS initialisation fails.
+func newPlainCookieClient(cookie, dbdCookie string) *http.Client {
+	cookieHeader := "d=" + cookie
+	if dbdCookie != "" {
+		cookieHeader += "; dbd=" + dbdCookie
+	}
 	return &http.Client{
 		Timeout: 15 * time.Second,
 		Transport: &cookieTransport{
-			base:   &http.Transport{},
-			cookie: cookie,
+			base:         &http.Transport{},
+			cookieHeader: cookieHeader,
 		},
 	}
 }

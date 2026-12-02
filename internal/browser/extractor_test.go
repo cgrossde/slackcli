@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestFindChromiumBinaryOverride(t *testing.T) {
@@ -244,69 +245,88 @@ func TestExtractTokenFromURL(t *testing.T) {
 	}
 }
 
-func TestParseDCookie(t *testing.T) {
+func TestParseSlackCookies(t *testing.T) {
 	t.Parallel()
 
-	validXoxd := "xoxd-example-session-cookie-value"
-
-	makeCookies := func(cookies []struct{ Name, Value, Domain string }) json.RawMessage {
-		type c struct {
-			Name   string `json:"name"`
-			Value  string `json:"value"`
-			Domain string `json:"domain"`
-		}
-		type r struct {
-			Cookies []c `json:"cookies"`
-		}
-		cs := make([]c, len(cookies))
-		for i, ck := range cookies {
-			cs[i] = c{ck.Name, ck.Value, ck.Domain}
-		}
-		b, _ := json.Marshal(r{Cookies: cs})
+	type cookie struct {
+		Name    string  `json:"name"`
+		Value   string  `json:"value"`
+		Domain  string  `json:"domain"`
+		Path    string  `json:"path"`
+		Expires float64 `json:"expires"`
+	}
+	makeCookies := func(cookies []cookie) json.RawMessage {
+		b, _ := json.Marshal(struct {
+			Cookies []cookie `json:"cookies"`
+		}{Cookies: cookies})
 		return b
 	}
 
+	expires := float64(time.Date(2026, time.December, 2, 12, 30, 0, 0, time.UTC).Unix())
 	tests := []struct {
 		name    string
-		cookies []struct{ Name, Value, Domain string }
-		want    string
+		input   json.RawMessage
+		wantD   string
+		wantDBD BrowserCookie
 	}{
 		{
-			name: "d cookie present",
-			cookies: []struct{ Name, Value, Domain string }{
-				{"other", "v1", ".slack.com"},
-				{"d", validXoxd, ".slack.com"},
+			name: "d and dbd cookies",
+			input: makeCookies([]cookie{
+				{Name: "other", Value: "v1", Domain: ".slack.com", Path: "/"},
+				{Name: "d", Value: "xoxd-example", Domain: ".slack.com", Path: "/"},
+				{Name: "dbd", Value: "bound-session", Domain: ".slack.com", Path: "/", Expires: expires},
+			}),
+			wantD: "xoxd-example",
+			wantDBD: BrowserCookie{
+				Value:     "bound-session",
+				Domain:    ".slack.com",
+				Path:      "/",
+				ExpiresAt: time.Unix(int64(expires), 0).UTC(),
 			},
-			want: validXoxd,
 		},
 		{
-			name: "d cookie on subdomain",
-			cookies: []struct{ Name, Value, Domain string }{
-				{"d", validXoxd, "app.slack.com"},
-			},
-			want: validXoxd,
+			name: "optional dbd absent",
+			input: makeCookies([]cookie{
+				{Name: "d", Value: "xoxd-example", Domain: "app.slack.com", Path: "/"},
+			}),
+			wantD: "xoxd-example",
 		},
 		{
-			name: "d cookie wrong domain ignored",
-			cookies: []struct{ Name, Value, Domain string }{
-				{"d", validXoxd, ".otherdomain.com"},
-			},
-			want: "",
+			name: "wrong domain ignored",
+			input: makeCookies([]cookie{
+				{Name: "d", Value: "xoxd-wrong", Domain: ".otherdomain.com", Path: "/"},
+				{Name: "dbd", Value: "wrong", Domain: ".otherdomain.com", Path: "/"},
+			}),
 		},
-		{
-			name:    "empty cookie list",
-			cookies: []struct{ Name, Value, Domain string }{},
-			want:    "",
-		},
+		{name: "malformed response", input: json.RawMessage(`{"cookies":`)},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got := parseDCookie(makeCookies(tt.cookies))
-			if got != tt.want {
-				t.Errorf("parseDCookie() = %q, want %q", got, tt.want)
+			gotD, gotDBD := parseSlackCookies(tt.input)
+			if gotD != tt.wantD {
+				t.Errorf("d cookie = %q, want %q", gotD, tt.wantD)
+			}
+			if gotDBD != tt.wantDBD {
+				t.Errorf("dbd cookie = %+v, want %+v", gotDBD, tt.wantDBD)
 			}
 		})
+	}
+}
+
+func TestIsHeadlessVersion(t *testing.T) {
+	tests := []struct {
+		browser, userAgent string
+		want               bool
+	}{
+		{"HeadlessChrome/131.0.6778.86", "Mozilla/5.0 HeadlessChrome/131.0.6778.86 Safari/537.36", true},
+		{"Chrome/131.0.6778.86", "Mozilla/5.0 HeadlessChrome/131.0.6778.86 Safari/537.36", true},
+		{"Chrome/131.0.6778.86", "Mozilla/5.0 Chrome/131.0.6778.86 Safari/537.36", false},
+	}
+	for _, tt := range tests {
+		if got := isHeadlessVersion(tt.browser, tt.userAgent); got != tt.want {
+			t.Errorf("isHeadlessVersion(%q, %q) = %v, want %v", tt.browser, tt.userAgent, got, tt.want)
+		}
 	}
 }

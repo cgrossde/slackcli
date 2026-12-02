@@ -10,15 +10,15 @@ A `transport.FuncTransport` wrapper injects browser headers on every request: `s
 
 The `chromeUA` constant is pinned to `Chrome/143.0.7499.4`. It is intentionally a stable Chrome-compatible API fingerprint and is independent of whether login used Chrome, Edge, or another Chromium-based browser; update it only when changing the fingerprint strategy.
 
-Cookie injection seeds a `cookiejar` with `d=<xoxd>` for `.slack.com`. If uTLS initialisation fails, a plain `cookieTransport` fallback is used.
+`NewClient` seeds a `cookiejar` with static d/dbd cookies for passive auth inspection and login validation. Normal commands use `NewSessionClient`; its transport asks `internal/session.Provider` for current cookies before each HTTP request. Session cookies are sent only to `slack.com` and its subdomains; every other host, including cross-domain redirect hops, gets no Cookie header. It refreshes and retries once when a Slack Web API call (`/api/…`) made with a dbd cookie returns HTTP 403. The WebSocket handshake applies the same policy at initial connection and reconnect.
 
-Tests use `NewClientWithHTTP(token, cookie, httpClient)` to inject a plain `*http.Client` pointing at the test server. This bypasses chttp entirely while preserving cookie and token fields on the `Client` struct. The older pattern of passing `slackgo.OptionHTTPClient(newPlainCookieClient(...))` is equivalent but only affects the slack-go layer; `NewClientWithHTTP` also sets `httpClient` on the struct, which is needed for methods that call Slack's edge APIs directly (e.g. `GetActivityFeed`, `GatewayServer`).
+Tests use `NewClientWithHTTP(token, cookie, httpClient)` to inject a plain `*http.Client` pointing at the test server. Methods that exercise static cookie injection use `NewClient`; automatic renewal tests inject a `SessionProvider` into `NewSessionClient` or exercise the session transport directly.
 
 ## Two-layer architecture
 
 The codebase uses a two-layer design for command execution and output formatting.
 
-Layer 1 consists of `cmd/` and `internal/slack/` packages. These implement pure command execution, always returning `(string, error)` with no truncation or annotation. This layer is unaware of output limits or presentation concerns.
+Layer 1 consists of `cmd/`, `internal/session/`, and `internal/slack/`. These packages implement command execution, automatic DBSC renewal, and Slack protocol calls. They return `(string, error)` without truncation or annotation and do not handle output presentation.
 
 Layer 2 is `internal/output/presenter.go`, wired into `main.go`. This layer handles overflow truncation, appends an `[exit:N | Xms]` footer, and attaches stderr when needed.
 
@@ -42,8 +42,7 @@ Never call `os.Exit` inside a `RunE` implementation. Doing so makes the code pat
 
 Workspace credentials are stored in the macOS Keychain via `internal/keychain/keychain.go`. One generic-password item is maintained per workspace: service `slackcli.bound` for signed release builds (item readable only by slackcli; other programs get a password prompt), service `slackcli` for development builds. Release builds move existing `slackcli` items to `slackcli.bound` on first use. See ARCHITECTURE.md → Authentication Flow → Who can read the items.
 
-The value is a JSON-encoded `Entry` struct containing `Workspace`, `Token`, `Cookie`, `SavedAt`, and `team_id` (omitempty) fields. `team_id` stores the per-workspace team ID (T…); it is populated at login and lazily by `slackcli open` via `client.userBoot`. It is used by the `slack://` deep-link scheme.
-
+The value is a JSON-encoded `Entry` containing the workspace, xoxc token, `d` cookie, optional `dbd` cookie with domain/path/expiry metadata, save time, team ID, and Enterprise Grid metadata. Browser login validates the complete cookie set through `auth.test` before saving, so failed reauthentication leaves the previous entry in place. Automatic renewal requires the active entry to save successfully, then propagates domain-wide cookies to entries with the same Enterprise ID; sibling failures are logged at debug level and do not fail the active command.
 Missing entries are signalled by the `ErrNotFound` sentinel. Callers use `errors.Is` to check for this condition.
 
 
@@ -115,15 +114,33 @@ Flow:
 1. `FindChromiumBinary()` searches for Chromium-based browsers at well-known application paths and on `PATH`. `SLACKCLI_BROWSER` overrides the search; `CHROME_APP` remains supported for compatibility.
 2. `chromiumProfileDir()` returns `~/.config/slackcli/chrome-profile` (overridden by `SLACKCLI_BROWSER_PROFILE`; `SLACKCLI_CHROME_PROFILE` remains supported).
 3. If CDP port 9235 is already reachable, the CLI reuses that endpoint without checking whether it belongs to the executable selected by `SLACKCLI_BROWSER`. To force the selected browser, stop the existing CDP listener before login.
-4. If CDP port 9235 is not reachable, `launchChromium()` spawns the selected binary with `--remote-debugging-port=9235`.
+4. If CDP port 9235 is not reachable, `launchChromium()` spawns the selected binary with `--remote-debugging-port=9235`. Internal callers can select unified headless mode while using the same profile.
 5. `cdpFindOrOpenPage()` navigates a tab to the workspace URL.
 6. `cdpExtractCredentials()` polls every 2s via `cdpConnect` (a hand-rolled RFC 6455 WebSocket client):
    - `Runtime.evaluate` reads the xoxc token from `localStorage.localConfig_v2`.
-   - `Network.getCookies` reads the `"d"` session cookie.
-   Both must be present before the function returns.
-7. The tab is closed and the Chromium browser is killed (if we launched it).
+   - `Network.getCookies` reads the `d` cookie and optional DBSC-bound `dbd` cookie, including `dbd` domain, path, and expiry.
+   The xoxc token and `d` cookie must be present before the function returns; `dbd` remains optional for sessions that do not use DBSC.
+7. The tab is closed. A Chromium process launched by slackcli receives CDP `Browser.close`, and slackcli waits for process exit so profile state is flushed. Force-kill is used only if CDP is unavailable or the graceful-close timeout expires.
+
+## Automatic DBSC renewal
+
+`internal/session/session.go` is the production client factory and implements `slack.SessionProvider`.
+
+1. A known dbd expiry at or below two minutes triggers proactive renewal. Missing dbd or missing expiry metadata does not: the workspace may not use DBSC, so the request runs normally. If proactive renewal fails while the saved dbd has not yet expired, the saved cookies are used and a later 403 renews reactively.
+2. An HTTP 403 from a Slack Web API path (`/api/…`), sent with a dbd cookie, triggers forced renewal and one retry. A 403 from a file host such as `files.slack.com` is an ordinary permission denial and is returned unchanged. Sessions without dbd, other status codes, Slack JSON errors, transport timeouts, and non-Slack hosts never trigger browser activity.
+3. `Refresh` receives the cookies the rejected request used. When the provider or Keychain already holds different, usable cookies, another request renewed them in the meantime and they are reused without launching Chromium again.
+4. Renewal uses `internal/browser.RenewDBD`, which launches unified headless Chromium with the persistent profile, reloads the workspace, and waits for dbd's value or expiry to change. It does not read xoxc from localStorage.
+5. A 30-second advisory lock serializes renewal across processes. The 60-second renewal budget starts only after that lock is held. Browser extraction and renewal also share a profile lock, so interactive authentication cannot write the profile concurrently. Interactive login closes a headless Chromium left on the CDP port by an interrupted renewal instead of attaching to it.
+6. Renewed cookies are checked with `auth.test` before anything is saved; a rejected renewal leaves the active and sibling entries unchanged. The active Keychain entry is then saved before retrying. The refreshed d/dbd pair propagates to entries with the same Enterprise ID; `grid_workspaces` is the fallback when Enterprise ID is absent.
+
+`internal/slack/session_transport.go` buffers only request bodies that do not already expose `GetBody`, preserving write retries without copying ordinary replayable bodies. Each network attempt retains the existing 15-second timeout; browser renewal has its own bounded context. A second HTTP 403 is returned with the exact `auth reauth --workspace …` recovery command, as is a Web API HTTP 403 for a session without dbd. `WrapWithPresenter` appends the same hint to errors carrying Slack session-failure codes (`invalid_auth`, `not_authed`, `token_revoked`, `token_expired`, `account_inactive`) unless the message already names a recovery command.
+
+When slackcli launches Chromium to renew, it writes a notice to stderr as it happens, such as `dbd cookie expired. Refreshing...` followed by `dbd cookie refreshed (valid until 15:04).` `WrapWithPresenter` and `live` enable these notices through `session.SetProgressWriter` in plain-text mode only; `--json` keeps stderr for errors.
+
+`auth status`, `auth workspaces`, and setup's existing-session check deliberately use the static client. They report state without launching Chromium or changing Keychain.
 
 `chromeUA` in `client.go` must match the Chrome major version in use.
+
 ## Markdown → mrkdwn conversion
 
 `internal/slack/mrkdwn.go` implements `MarkdownToMrkdwn(text string) string`, a pure conversion function used by `send --md`. It uses `github.com/yuin/goldmark` (GFM-compliant AST parser, already a project dependency) to parse the input and walks the AST to emit Slack mrkdwn. This avoids the double-transformation hazards of regex-based approaches.

@@ -17,7 +17,7 @@ import (
 // ---------------------------------------------------------------------------
 
 func TestCreateSnippet_notAllowed(t *testing.T) {
-	c := NewClient("xoxc-test", "xoxd-test")
+	c := NewClient("xoxc-test", "xoxd-test", "")
 	_, _, err := c.CreateSnippet(CreateSnippetParams{
 		Channel: "CNOTALLOWD",
 		Content: "hello",
@@ -61,9 +61,7 @@ func TestCreateSnippet_ok(t *testing.T) {
 	})
 	defer srv.Close()
 
-	c := NewClient("xoxc-test", "xoxd-test",
-		slackgo.OptionAPIURL(srv.URL+"/"),
-	)
+	c := NewClient("xoxc-test", "xoxd-test", "", slackgo.OptionAPIURL(srv.URL+"/"))
 	fileID, title, err := c.CreateSnippet(CreateSnippetParams{
 		Channel:  "C0B3PCPL0CF",
 		Content:  "package main",
@@ -111,9 +109,7 @@ func TestCreateSnippet_defaultTitle(t *testing.T) {
 	})
 	defer srv.Close()
 
-	c := NewClient("xoxc-test", "xoxd-test",
-		slackgo.OptionAPIURL(srv.URL+"/"),
-	)
+	c := NewClient("xoxc-test", "xoxd-test", "", slackgo.OptionAPIURL(srv.URL+"/"))
 	_, title, err := c.CreateSnippet(CreateSnippetParams{
 		Channel: "C0B3PCPL0CF",
 		Content: "hello",
@@ -144,9 +140,7 @@ func TestDeleteSnippet_ok(t *testing.T) {
 	})
 	defer srv.Close()
 
-	c := NewClient("xoxc-test", "xoxd-test",
-		slackgo.OptionAPIURL(srv.URL+"/"),
-	)
+	c := NewClient("xoxc-test", "xoxd-test", "", slackgo.OptionAPIURL(srv.URL+"/"))
 	if err := c.DeleteSnippet("F999"); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -163,9 +157,7 @@ func TestDeleteSnippet_apiError(t *testing.T) {
 	})
 	defer srv.Close()
 
-	c := NewClient("xoxc-test", "xoxd-test",
-		slackgo.OptionAPIURL(srv.URL+"/"),
-	)
+	c := NewClient("xoxc-test", "xoxd-test", "", slackgo.OptionAPIURL(srv.URL+"/"))
 	err := c.DeleteSnippet("F999")
 	if err == nil {
 		t.Fatal("expected error for API failure, got nil")

@@ -90,9 +90,9 @@ type userBootWorkspace struct {
 
 // userBootResponse is the minimal subset of client.userBoot we need.
 type userBootResponse struct {
-	OK         bool                  `json:"ok"`
-	Error      string                `json:"error"`
-	Workspaces []userBootWorkspace   `json:"workspaces"`
+	OK         bool                `json:"ok"`
+	Error      string              `json:"error"`
+	Workspaces []userBootWorkspace `json:"workspaces"`
 }
 
 // wsGatewayBase is the fixed WebSocket entry point for Slack's RTM gateway.
@@ -183,23 +183,38 @@ type WSConn struct {
 	pingStop chan struct{}
 }
 
-// DialWebSocket connects to gatewayServer (a wss:// URL) using the same uTLS
-// Chrome fingerprint as the HTTP client.  Returns a ready-to-use *WSConn
-// with the ping goroutine already running.
+// DialWebSocket connects to gatewayServer using the current browser cookies.
+// Session-aware clients renew proactively before every connection and retry
+// one HTTP 403 handshake after forced DBSC renewal.
 func (c *Client) DialWebSocket(ctx context.Context, gatewayServer string) (*WSConn, error) {
-	dialer := gorilla.Dialer{
-		HandshakeTimeout:  15 * time.Second,
-		NetDialTLSContext: utlsDialTLS(),
+	credentials := SessionCredentials{Cookie: c.cookie, DBDCookie: c.dbdCookie}
+	if c.session != nil {
+		current, err := c.session.Current(ctx)
+		if err != nil {
+			return nil, err
+		}
+		credentials = current
 	}
 
-	header := http.Header{}
-	header.Set("User-Agent", chromeUA)
-	header.Set("Origin", "https://app.slack.com")
-	if c.cookie != "" {
-		header.Set("Cookie", "d="+c.cookie)
+	conn, response, err := dialWebSocket(ctx, gatewayServer, credentials)
+	if err != nil && c.session != nil && credentials.DBDCookie != "" && response != nil && response.StatusCode == http.StatusForbidden {
+		closeResponse(response)
+		credentials, err = c.session.Refresh(ctx, credentials)
+		if err != nil {
+			return nil, err
+		}
+		conn, response, err = dialWebSocket(ctx, gatewayServer, credentials)
+		if err != nil && response != nil && response.StatusCode == http.StatusForbidden {
+			closeResponse(response)
+			return nil, fmt.Errorf(
+				"Slack rejected the renewed browser session for %s (WebSocket HTTP 403)\nRun: slackcli auth reauth --workspace %s",
+				credentials.Workspace,
+				credentials.Workspace,
+			)
+		}
 	}
-	conn, _, err := dialer.DialContext(ctx, gatewayServer, header)
 	if err != nil {
+		closeResponse(response)
 		return nil, fmt.Errorf("dial websocket %s: %w", gatewayServer, err)
 	}
 
@@ -222,6 +237,24 @@ func (c *Client) DialWebSocket(ctx context.Context, gatewayServer string) (*WSCo
 
 	go ws.pingLoop()
 	return ws, nil
+}
+
+func dialWebSocket(ctx context.Context, gatewayServer string, credentials SessionCredentials) (*gorilla.Conn, *http.Response, error) {
+	dialer := gorilla.Dialer{
+		HandshakeTimeout:  15 * time.Second,
+		NetDialTLSContext: utlsDialTLS(),
+	}
+	header := http.Header{}
+	header.Set("User-Agent", chromeUA)
+	header.Set("Origin", "https://app.slack.com")
+	if credentials.Cookie != "" {
+		cookieHeader := "d=" + credentials.Cookie
+		if credentials.DBDCookie != "" {
+			cookieHeader += "; dbd=" + credentials.DBDCookie
+		}
+		header.Set("Cookie", cookieHeader)
+	}
+	return dialer.DialContext(ctx, gatewayServer, header)
 }
 
 // ReadEvent reads the next event from the WebSocket connection.  It blocks

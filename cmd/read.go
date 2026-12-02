@@ -249,7 +249,7 @@ func fetchThreadWithClient(ref slack.MessageRef) (msgs []slack.Message, cache *s
 func tryFetchThread(ref slack.MessageRef, ws string, entry keychain.Entry, clientOverride *slack.Client) ([]slack.Message, *slack.UserCache, *slack.Client, error) {
 	client := clientOverride
 	if client == nil {
-		client = slack.NewClient(entry.Token, entry.Cookie)
+		client = newSessionClient(entry)
 	}
 
 	cache, err := slack.NewUserCache(ws, client)
@@ -824,7 +824,7 @@ func ReadFile(rawURL, workspace, outputPath string) (string, error) {
 			return "", fmt.Errorf("no credentials for workspace %q (run: slackcli auth login --workspace %s): %w", ws, ws, err)
 		}
 	}
-	client := slack.NewClient(entry.Token, entry.Cookie)
+	client := newSessionClient(entry)
 	return downloadFile(client, ref, outputPath)
 }
 
@@ -865,7 +865,7 @@ func ReadCanvas(rawURL, workspace string) (string, error) {
 			return "", fmt.Errorf("no credentials for workspace %q (run: slackcli auth login --workspace %s): %w", ws, ws, err)
 		}
 	}
-	client := slack.NewClient(entry.Token, entry.Cookie)
+	client := newSessionClient(entry)
 	return readCanvas(client, ref)
 }
 

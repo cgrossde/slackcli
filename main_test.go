@@ -2,8 +2,15 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/cgrossde/slackcli/internal/browser"
+	"github.com/cgrossde/slackcli/internal/keychain"
+	"github.com/cgrossde/slackcli/internal/slack"
 )
 
 // run is testable: inject writers instead of os.Stdout/os.Stderr.
@@ -192,5 +199,153 @@ func TestRun_chats_jsonFlagSuppressesFooter(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "[exit:") {
 		t.Errorf("chats --json must not produce presenter footer on stdout, got: %q", out.String())
+	}
+}
+
+type stubBrowserLoginClient struct {
+	auth    slack.AuthTestResult
+	authErr error
+	grids   []slack.GridWorkspace
+	teamID  string
+}
+
+func (s stubBrowserLoginClient) AuthTest() (slack.AuthTestResult, error) {
+	return s.auth, s.authErr
+}
+
+func (s stubBrowserLoginClient) GridWorkspaces(context.Context, string) ([]slack.GridWorkspace, error) {
+	return s.grids, nil
+}
+
+func (s stubBrowserLoginClient) TeamID(context.Context, string) (string, error) {
+	return s.teamID, nil
+}
+
+func TestValidateAndSaveBrowserCredentials_rejectionDoesNotSave(t *testing.T) {
+	creds := browser.Credentials{Workspace: "test.slack.com", Token: "xoxc-test", Cookie: "xoxd-test"}
+	saved := false
+	_, _, err := validateAndSaveBrowserCredentials(
+		context.Background(),
+		creds,
+		stubBrowserLoginClient{auth: slack.AuthTestResult{Error: "403 Forbidden"}},
+		func(keychain.Entry) error {
+			saved = true
+			return nil
+		},
+	)
+	if err == nil || !strings.Contains(err.Error(), "403 Forbidden") {
+		t.Fatalf("validateAndSaveBrowserCredentials() error = %v, want Slack rejection", err)
+	}
+	if saved {
+		t.Fatal("save called for rejected browser credentials")
+	}
+}
+
+func TestValidateAndSaveBrowserCredentials_savesDBDMetadata(t *testing.T) {
+	expiresAt := time.Date(2026, time.December, 2, 12, 30, 0, 0, time.UTC)
+	creds := browser.Credentials{
+		Workspace: "test.slack.com",
+		Token:     "xoxc-test",
+		Cookie:    "xoxd-test",
+		DBDCookie: browser.BrowserCookie{
+			Value:     "bound-session",
+			Domain:    ".slack.com",
+			Path:      "/",
+			ExpiresAt: expiresAt,
+		},
+	}
+	client := stubBrowserLoginClient{
+		auth:   slack.AuthTestResult{OK: true, EnterpriseID: "E123"},
+		grids:  []slack.GridWorkspace{{ID: "T123", Domain: "test"}},
+		teamID: "T123",
+	}
+	var saved keychain.Entry
+	got, warning, err := validateAndSaveBrowserCredentials(
+		context.Background(),
+		creds,
+		client,
+		func(entry keychain.Entry) error {
+			saved = entry
+			return nil
+		},
+	)
+	if err != nil {
+		t.Fatalf("validateAndSaveBrowserCredentials() error = %v", err)
+	}
+	if warning != "" {
+		t.Fatalf("warning = %q, want none for validated credentials", warning)
+	}
+	if saved.DBDCookie != "bound-session" || saved.DBDCookieDomain != ".slack.com" || saved.DBDCookiePath != "/" {
+		t.Fatalf("saved dbd metadata = %+v", saved)
+	}
+	if saved.DBDCookieExpiresAt == nil || !saved.DBDCookieExpiresAt.Equal(expiresAt) {
+		t.Fatalf("saved dbd expiry = %v, want %v", saved.DBDCookieExpiresAt, expiresAt)
+	}
+	if got.EnterpriseID != "E123" || got.TeamID != "T123" || len(got.GridWorkspaces) != 1 {
+		t.Fatalf("validated entry metadata = %+v", got)
+	}
+}
+
+func TestValidateAndSaveBrowserCredentials_saveError(t *testing.T) {
+	creds := browser.Credentials{Workspace: "test.slack.com", Token: "xoxc-test", Cookie: "xoxd-test"}
+	want := errors.New("keychain denied")
+	_, _, err := validateAndSaveBrowserCredentials(
+		context.Background(),
+		creds,
+		stubBrowserLoginClient{auth: slack.AuthTestResult{OK: true}},
+		func(keychain.Entry) error { return want },
+	)
+	if !errors.Is(err, want) {
+		t.Fatalf("validateAndSaveBrowserCredentials() error = %v, want wrapped save error", err)
+	}
+}
+
+func TestValidateAndSaveBrowserCredentials_unreachableSlackSavesWithWarning(t *testing.T) {
+	creds := browser.Credentials{Workspace: "test.slack.com", Token: "xoxc-test", Cookie: "xoxd-test"}
+	var saved keychain.Entry
+	_, warning, err := validateAndSaveBrowserCredentials(
+		context.Background(),
+		creds,
+		stubBrowserLoginClient{authErr: errors.New("dial tcp: i/o timeout")},
+		func(entry keychain.Entry) error {
+			saved = entry
+			return nil
+		},
+	)
+	if err != nil {
+		t.Fatalf("validateAndSaveBrowserCredentials() error = %v, want save despite network failure", err)
+	}
+	if saved.Token != "xoxc-test" || saved.Cookie != "xoxd-test" {
+		t.Fatalf("saved = %+v, want extracted credentials", saved)
+	}
+	if !strings.Contains(warning, "i/o timeout") || !strings.Contains(warning, "auth status") {
+		t.Fatalf("warning = %q, want network cause and status hint", warning)
+	}
+}
+
+func TestIsSessionFailure(t *testing.T) {
+	tests := []struct {
+		message string
+		want    bool
+	}{
+		{"history: conversations.history: invalid_auth", true},
+		{"auth.test failed: token_revoked", true},
+		{"search: not_authed", true},
+		{"conversations.history: channel_not_found", false},
+		{"invalid_auth\nRun: slackcli auth reauth --workspace acme.slack.com", false},
+	}
+	for _, tt := range tests {
+		if got := isSessionFailure(tt.message); got != tt.want {
+			t.Errorf("isSessionFailure(%q) = %v, want %v", tt.message, got, tt.want)
+		}
+	}
+}
+
+func TestReauthHint(t *testing.T) {
+	if got := reauthHint("acme.slack.com"); !strings.HasSuffix(got, "Run: slackcli auth reauth --workspace acme.slack.com") {
+		t.Fatalf("reauthHint = %q", got)
+	}
+	if got := reauthHint(""); !strings.Contains(got, "--workspace <workspace>") || !strings.Contains(got, "auth status") {
+		t.Fatalf("reauthHint without workspace = %q", got)
 	}
 }

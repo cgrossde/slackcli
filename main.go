@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 	"github.com/cgrossde/slackcli/internal/browser"
 	"github.com/cgrossde/slackcli/internal/keychain"
 	"github.com/cgrossde/slackcli/internal/output"
+	"github.com/cgrossde/slackcli/internal/session"
 	"github.com/cgrossde/slackcli/internal/slack"
 )
 
@@ -116,8 +118,8 @@ func buildRoot(stdout, stderr io.Writer) *cobra.Command {
 	root.AddGroup(&cobra.Group{ID: "main", Title: "Commands:"})
 
 	authCmd := cmd.NewAuthCmd(
-		makeLoginRunE(stdout, stderr, false),
-		makeLoginRunE(stdout, stderr, true),
+		makeLoginRunE(stdout, stderr),
+		makeLoginRunE(stdout, stderr),
 	)
 
 	// Wrap non-browser subcommands with the Layer 2 presenter.
@@ -151,7 +153,6 @@ func buildRoot(stdout, stderr io.Writer) *cobra.Command {
 	WrapWithPresenter(historyCmd, stdout, stderr)
 	historyCmd.GroupID = "main"
 	root.AddCommand(historyCmd)
-
 
 	sendCmd := cmd.NewSendCmd()
 	WrapWithPresenter(sendCmd, stdout, stderr)
@@ -219,16 +220,77 @@ func buildRoot(stdout, stderr io.Writer) *cobra.Command {
 // rather than in cmd/. The presenter is applied inline because timing starts
 // before the browser opens.
 
-func makeLoginRunE(stdout, stderr io.Writer, isReauth bool) func(*cobra.Command, []string) error {
-	return func(c *cobra.Command, _ []string) error {
-		workspace, _ := c.Flags().GetString("workspace")
+type browserLoginClient interface {
+	AuthTest() (slack.AuthTestResult, error)
+	GridWorkspaces(context.Context, string) ([]slack.GridWorkspace, error)
+	TeamID(context.Context, string) (string, error)
+}
 
-		if isReauth {
-			ws := cmd.CanonicalDomain(workspace)
-			if delErr := keychain.Delete(ws); delErr != nil && !errors.Is(delErr, keychain.ErrNotFound) {
-				return fmt.Errorf("clearing existing credentials: %w", delErr)
+// validateAndSaveBrowserCredentials saves freshly extracted browser credentials
+// unless Slack rejects them. When Slack cannot be reached at all, the
+// credentials are saved unvalidated — they came from a signed-in browser, and
+// discarding them would force the user through the whole login again — and the
+// returned warning says so.
+func validateAndSaveBrowserCredentials(
+	ctx context.Context,
+	creds browser.Credentials,
+	client browserLoginClient,
+	save func(keychain.Entry) error,
+) (keychain.Entry, string, error) {
+	entry := keychain.Entry{
+		Workspace:       creds.Workspace,
+		Token:           creds.Token,
+		Cookie:          creds.Cookie,
+		DBDCookie:       creds.DBDCookie.Value,
+		DBDCookieDomain: creds.DBDCookie.Domain,
+		DBDCookiePath:   creds.DBDCookie.Path,
+	}
+	if !creds.DBDCookie.ExpiresAt.IsZero() {
+		expiresAt := creds.DBDCookie.ExpiresAt
+		entry.DBDCookieExpiresAt = &expiresAt
+	}
+
+	auth, err := client.AuthTest()
+	if err != nil {
+		if saveErr := save(entry); saveErr != nil {
+			return keychain.Entry{}, "", fmt.Errorf("saving credentials: %w", saveErr)
+		}
+		warning := fmt.Sprintf(
+			"Warning: could not reach Slack to validate the credentials (%v); saved them unvalidated.\nRun: slackcli auth status --workspace %s",
+			err, creds.Workspace,
+		)
+		return entry, warning, nil
+	}
+	if !auth.OK {
+		reason := auth.Error
+		if reason == "" {
+			reason = "unknown authentication failure"
+		}
+		return keychain.Entry{}, "", fmt.Errorf("Slack rejected browser credentials: %s", reason)
+	}
+	entry.EnterpriseID = auth.EnterpriseID
+
+	if auth.EnterpriseID != "" {
+		if grids, gridErr := client.GridWorkspaces(ctx, creds.Workspace); gridErr == nil {
+			entry.GridWorkspaces = make([]string, len(grids))
+			for i, grid := range grids {
+				entry.GridWorkspaces[i] = grid.Domain + ".slack.com"
 			}
 		}
+	}
+	if teamID, teamErr := client.TeamID(ctx, creds.Workspace); teamErr == nil {
+		entry.TeamID = teamID
+	}
+
+	if err := save(entry); err != nil {
+		return keychain.Entry{}, "", fmt.Errorf("saving credentials: %w", err)
+	}
+	return entry, "", nil
+}
+
+func makeLoginRunE(stdout, stderr io.Writer) func(*cobra.Command, []string) error {
+	return func(c *cobra.Command, _ []string) error {
+		workspace, _ := c.Flags().GetString("workspace")
 
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
@@ -255,12 +317,9 @@ func makeLoginRunE(stdout, stderr io.Writer, isReauth bool) func(*cobra.Command,
 			return cmd.ErrAlreadyPresented
 		}
 
-		entry := keychain.Entry{
-			Workspace: creds.Workspace,
-			Token:     creds.Token,
-			Cookie:    creds.Cookie,
-		}
-		if saveErr := keychain.Save(entry); saveErr != nil {
+		slackClient := slack.NewClient(creds.Token, creds.Cookie, creds.DBDCookie.Value)
+		_, warning, saveErr := validateAndSaveBrowserCredentials(ctx, creds, slackClient, keychain.Save)
+		if saveErr != nil {
 			output.Print(stdout, stderr, output.Result{
 				Stderr:   saveErr.Error(),
 				ExitCode: 1,
@@ -269,31 +328,10 @@ func makeLoginRunE(stdout, stderr io.Writer, isReauth bool) func(*cobra.Command,
 			return cmd.ErrAlreadyPresented
 		}
 
-		// Attempt to discover Enterprise Grid sibling workspaces and the
-		// per-workspace team ID. Both are best-effort: failures are logged but
-		// do not prevent login from succeeding.
-		slackClient := slack.NewClient(creds.Token, creds.Cookie)
-		entryDirty := false
-		if at, authErr := slackClient.AuthTest(); authErr == nil && at.OK && at.EnterpriseID != "" {
-			if grids, gridErr := slackClient.GridWorkspaces(ctx, creds.Workspace); gridErr == nil {
-				domains := make([]string, len(grids))
-				for i, g := range grids {
-					domains[i] = g.Domain + ".slack.com"
-				}
-				entry.EnterpriseID = at.EnterpriseID
-				entry.GridWorkspaces = domains
-				entryDirty = true
-			}
-		}
-		if teamID, tErr := slackClient.TeamID(ctx, creds.Workspace); tErr == nil {
-			entry.TeamID = teamID
-			entryDirty = true
-		}
-		if entryDirty {
-			_ = keychain.Save(entry) // re-save with backfilled metadata; non-fatal on failure
-		}
-
 		msg := fmt.Sprintf("Credentials saved to Keychain for workspace %q\n", creds.Workspace)
+		if warning != "" {
+			msg += warning + "\n"
+		}
 		fmt.Fprint(stdout, output.Format(output.Result{
 			Stdout:  msg,
 			Elapsed: elapsed,
@@ -311,35 +349,15 @@ func makeSetupLoginFunc(stdout io.Writer) cmd.LoginFunc {
 		if err != nil {
 			return err
 		}
-		entry := keychain.Entry{
-			Workspace: creds.Workspace,
-			Token:     creds.Token,
-			Cookie:    creds.Cookie,
-		}
-		if saveErr := keychain.Save(entry); saveErr != nil {
-			return fmt.Errorf("saving credentials: %w", saveErr)
-		}
-		slackClient := slack.NewClient(creds.Token, creds.Cookie)
-		entryDirty := false
-		if at, authErr := slackClient.AuthTest(); authErr == nil && at.OK && at.EnterpriseID != "" {
-			if grids, gridErr := slackClient.GridWorkspaces(ctx, creds.Workspace); gridErr == nil {
-				domains := make([]string, len(grids))
-				for i, g := range grids {
-					domains[i] = g.Domain + ".slack.com"
-				}
-				entry.EnterpriseID = at.EnterpriseID
-				entry.GridWorkspaces = domains
-				entryDirty = true
-			}
-		}
-		if teamID, tErr := slackClient.TeamID(ctx, creds.Workspace); tErr == nil {
-			entry.TeamID = teamID
-			entryDirty = true
-		}
-		if entryDirty {
-			_ = keychain.Save(entry)
+		slackClient := slack.NewClient(creds.Token, creds.Cookie, creds.DBDCookie.Value)
+		_, warning, saveErr := validateAndSaveBrowserCredentials(ctx, creds, slackClient, keychain.Save)
+		if saveErr != nil {
+			return saveErr
 		}
 		fmt.Fprintf(stdout, "✓ Credentials saved for workspace %q\n", creds.Workspace)
+		if warning != "" {
+			fmt.Fprintln(stdout, warning)
+		}
 		return nil
 	}
 }
@@ -385,6 +403,13 @@ func WrapWithPresenter(c *cobra.Command, finalOut io.Writer, finalErr io.Writer)
 			hc.SetOut(&buf)
 		})
 
+		// Renewal notices go straight to stderr while the command runs; its
+		// stdout is buffered until the end. --json keeps stderr for errors only.
+		if jsonMode, _ := rc.Flags().GetBool("json"); !jsonMode {
+			session.SetProgressWriter(finalErr)
+			defer session.SetProgressWriter(nil)
+		}
+
 		start := time.Now()
 		err := original(rc, args)
 		elapsed := time.Since(start)
@@ -396,7 +421,7 @@ func WrapWithPresenter(c *cobra.Command, finalOut io.Writer, finalErr io.Writer)
 				fmt.Fprint(finalOut, buf.String())
 			}
 			if err != nil {
-				fmt.Fprintln(rc.ErrOrStderr(), err.Error())
+				fmt.Fprintln(rc.ErrOrStderr(), withAuthHint(err.Error(), rc))
 				return cmd.ErrAlreadyPresented
 			}
 			return nil
@@ -406,7 +431,7 @@ func WrapWithPresenter(c *cobra.Command, finalOut io.Writer, finalErr io.Writer)
 		stderrStr := ""
 		if err != nil {
 			exitCode = 1
-			stderrStr = err.Error()
+			stderrStr = withAuthHint(err.Error(), rc)
 			// Print help before the error so the caller knows what to supply.
 			// HelpFunc writes directly to finalOut (see SetHelpFunc above).
 			rc.HelpFunc()(rc, args)
@@ -429,6 +454,44 @@ func WrapWithPresenter(c *cobra.Command, finalOut io.Writer, finalErr io.Writer)
 	}
 }
 
+// sessionFailureCodes are Slack Web API error codes meaning the saved browser
+// session itself is no longer accepted, so only interactive login can help.
+var sessionFailureCodes = []string{"invalid_auth", "not_authed", "token_revoked", "token_expired", "account_inactive"}
+
+// withAuthHint appends reauth guidance to an error message that reports a
+// rejected Slack session and does not already carry a recovery command.
+func withAuthHint(message string, c *cobra.Command) string {
+	if !isSessionFailure(message) {
+		return message
+	}
+	workspace, _ := c.Flags().GetString("workspace")
+	if workspace == "" {
+		if resolved, err := keychain.ResolveDefault(); err == nil {
+			workspace = resolved
+		}
+	}
+	return message + "\n" + reauthHint(workspace)
+}
+
+func isSessionFailure(message string) bool {
+	if strings.Contains(message, "auth reauth") || strings.Contains(message, "auth login") {
+		return false
+	}
+	for _, code := range sessionFailureCodes {
+		if strings.Contains(message, code) {
+			return true
+		}
+	}
+	return false
+}
+
+func reauthHint(workspace string) string {
+	if workspace == "" {
+		return "Slack no longer accepts the saved session. Run: slackcli auth reauth --workspace <workspace> (see: slackcli auth status)"
+	}
+	return fmt.Sprintf("Slack no longer accepts the saved session. Run: slackcli auth reauth --workspace %s", workspace)
+}
+
 // ---------------------------------------------------------------------------
 // Layer 1 → Layer 2 bridge for live
 //
@@ -448,16 +511,20 @@ func makeLiveRunE(stdout, stderr io.Writer) func(*cobra.Command, []string) error
 		types, _ := c.Flags().GetStringArray("type")
 		jsonMode, _ := c.Flags().GetBool("json")
 		mentionMode, _ := c.Flags().GetBool("mention")
+		if !jsonMode {
+			session.SetProgressWriter(stderr)
+			defer session.SetProgressWriter(nil)
+		}
 
 		if workspace == "" {
 			var wsErr error
 			workspace, wsErr = keychain.ResolveDefault()
 			if wsErr != nil {
-			output.Print(stdout, stderr, output.Result{
-				Stderr:   fmt.Sprintf("%v\nRun: slackcli auth default --workspace <name>", wsErr),
-				ExitCode: 1,
-				Elapsed:  0,
-			})
+				output.Print(stdout, stderr, output.Result{
+					Stderr:   fmt.Sprintf("%v\nRun: slackcli auth default --workspace <name>", wsErr),
+					ExitCode: 1,
+					Elapsed:  0,
+				})
 				return cmd.ErrAlreadyPresented
 			}
 		} else {
@@ -484,7 +551,7 @@ func makeLiveRunE(stdout, stderr io.Writer) func(*cobra.Command, []string) error
 			os.Exit(130)
 		}()
 
-		slackClient := slack.NewClient(entry.Token, entry.Cookie)
+		slackClient := session.NewClient(entry)
 
 		// Fetch gateway server once; reuse on reconnect.
 		gatewayServer, err := slackClient.GatewayServer(ctx, workspace)
@@ -514,11 +581,11 @@ func makeLiveRunE(stdout, stderr io.Writer) func(*cobra.Command, []string) error
 				} else {
 					detail = authResult.Error
 				}
-			output.Print(stdout, stderr, output.Result{
-				Stderr:   fmt.Sprintf("auth.test failed (required for --mention): %s", detail),
-				ExitCode: 1,
-				Elapsed:  0,
-			})
+				output.Print(stdout, stderr, output.Result{
+					Stderr:   fmt.Sprintf("auth.test failed (required for --mention): %s", detail),
+					ExitCode: 1,
+					Elapsed:  0,
+				})
 				return cmd.ErrAlreadyPresented
 			}
 			filter.SelfUserID = authResult.UserID

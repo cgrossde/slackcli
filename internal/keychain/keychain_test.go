@@ -258,3 +258,39 @@ func TestIndexRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestEntryRoundTripDBD(t *testing.T) {
+	const testWS = "slackcli-test-dbd-roundtrip.slack.com"
+	existing, existingErr := Load(testWS)
+	t.Cleanup(func() {
+		if existingErr == nil {
+			_ = Save(existing)
+			return
+		}
+		_ = Delete(testWS)
+	})
+
+	expiresAt := time.Date(2026, time.December, 2, 12, 30, 0, 0, time.UTC)
+	want := Entry{
+		Workspace:          testWS,
+		Token:              "xoxc-test-dbd-roundtrip",
+		Cookie:             "xoxd-test-dbd-roundtrip",
+		DBDCookie:          "bound-session",
+		DBDCookieDomain:    ".slack.com",
+		DBDCookiePath:      "/",
+		DBDCookieExpiresAt: &expiresAt,
+	}
+	if err := Save(want); err != nil {
+		t.Fatalf("Save() error = %v", err)
+	}
+	got, err := Load(testWS)
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if got.DBDCookie != want.DBDCookie || got.DBDCookieDomain != want.DBDCookieDomain || got.DBDCookiePath != want.DBDCookiePath {
+		t.Fatalf("DBD metadata after roundtrip = %+v", got)
+	}
+	if got.DBDCookieExpiresAt == nil || !got.DBDCookieExpiresAt.Equal(expiresAt) {
+		t.Fatalf("DBD expiry after roundtrip = %v, want %v", got.DBDCookieExpiresAt, expiresAt)
+	}
+}

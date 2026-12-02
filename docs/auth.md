@@ -24,11 +24,13 @@ Process:
 - To force the requested browser, quit the browser that owns port `9235` before login. Inspect the listener with `lsof -nP -iTCP:9235 -sTCP:LISTEN`; the CLI connects to CDP on `127.0.0.1:9235`.
 - Opens a browser window at the workspace URL pointing to the login page. Log in normally; the CLI detects completion automatically.
 - Extracts the xoxc token via CDP: `Runtime.evaluate` polls `localConfig_v2` in localStorage.
-- Extracts the xoxd cookie via CDP: `Network.getCookies` reads the `d` cookie.
-- Saves both token and cookie to the macOS Keychain as a single generic-password item keyed by workspace domain: service `slackcli.bound` for signed release builds (readable only by slackcli; other programs get a password prompt), service `slackcli` for development builds. Release builds move existing `slackcli` items on first use. See ARCHITECTURE.md → Authentication Flow.
+- Extracts Slack's `d` cookie and the optional DBSC-bound `dbd` cookie via `Network.getCookies`, including the `dbd` domain, path, and expiry.
+- Calls `auth.test` with the extracted credentials before changing Keychain. Rejected credentials are not saved and do not replace a previous valid entry.
+- Saves the token and cookies to the macOS Keychain as a single generic-password item keyed by workspace domain: service `slackcli.bound` for signed release builds (readable only by slackcli; other programs get a password prompt), service `slackcli` for development builds. Release builds move existing `slackcli` items on first use. See ARCHITECTURE.md → Authentication Flow.
 - Also calls `client.TeamID(ctx, workspace)` (via `client.userBoot`) and saves the per-workspace team ID (`team_id` field) to the Keychain entry.
+- Closes a browser launched by slackcli through CDP `Browser.close` and waits for it to exit so profile-backed cookies and DBSC state are flushed. Force-kill is the timeout fallback.
 - Timeout: 5 minutes. After 5 minutes, the operation aborts with an error.
-- Ctrl+C cancels the login gracefully. Press Ctrl+C a second time to force-kill the browser after 3 seconds.
+- Ctrl+C cancels the login gracefully. Press Ctrl+C a second time to force termination after 3 seconds.
 
 Examples:
 
@@ -39,7 +41,7 @@ SLACKCLI_BROWSER=/path/to/any-chromium-browser slackcli auth login --workspace m
 
 ## auth reauth
 
-Re-authenticate with a Slack workspace when your session has expired or been revoked.
+Re-authenticate interactively when the xoxc token, d cookie, browser profile, or account itself is no longer usable. Normal dbd expiry is renewed automatically and does not require this command.
 
 Usage:
 
@@ -51,13 +53,13 @@ Flags: Same as `auth login` (`--workspace` required).
 
 Process:
 
-- Deletes the existing Keychain entry for the workspace.
-- Opens the browser and repeats the login flow (see `auth login`).
-- Use when the session has been revoked, token has expired, or you need to switch accounts for a workspace.
+- Opens the browser and repeats the login flow without deleting the current Keychain entry first.
+- Replaces the saved entry only after Slack accepts the newly extracted credentials.
+- Use when automatic DBSC renewal fails with a reauthentication hint, Slack invalidates xoxc/d, or you need to switch accounts for a workspace.
 
 ## auth status
 
-Check the validity of saved workspace credentials.
+Check Slack acceptance and DBSC lifetime for saved workspace credentials. This command is passive: it never launches Chromium or renews cookies.
 
 Usage:
 
@@ -71,14 +73,19 @@ Flags:
 
 Process:
 
-- For each saved workspace (or the specified workspace), calls the Slack API method `auth.test` to verify the token is still valid.
-- Displays the result with user, team, and credential age.
+- For each saved workspace (or the specified workspace), calls `auth.test` with the saved credentials.
+- Reports whether Slack accepts the session now.
+- Reports `DBSC active` with the recorded dbd expiry and remaining lifetime, or `DBSC not detected` when no dbd was captured. Absence does not prove that an administrator disabled DBSC.
 
-Output format:
+Output examples:
 
-- Valid: `  <workspace>  OK  (user: alice, team: My Org, saved 3h ago)`
-- Expired or invalid: `  <workspace>  EXPIRED  (error: invalid_auth, saved 5d ago)` followed by a remediation hint (e.g. "run slackcli auth reauth --workspace <name>").
-- Network error: `  <workspace>  [network error: ...]`
+- Valid DBSC session: `  myorg.slack.com  VALID  (user: alice, team: My Org, saved 0s ago, DBSC active, accepted by Slack, dbd expires in 29m0s at 2026-12-02T11:33:04Z)`
+- Valid session without captured DBSC: `  myorg.slack.com  VALID  (user: alice, team: My Org, saved 3h0m0s ago, DBSC not detected)`
+- A locally expired dbd includes `next normal command will renew automatically`.
+- Slack rejection reports `EXPIRED` plus `slackcli auth reauth --workspace myorg.slack.com`.
+- A transport failure reports `UNKNOWN` with the local DBSC expiry when available.
+
+Normal read/write commands renew a known dbd automatically within two minutes of expiry. An older entry without dbd is tried unchanged and is never renewed automatically; a Web API HTTP 403 for such an entry fails with `Run: slackcli auth reauth --workspace …`, which captures dbd. Any command whose error reports `invalid_auth`, `not_authed`, `token_revoked`, `token_expired`, or `account_inactive` gets the same reauth hint appended (text and `--json` stderr). slackcli never starts interactive reauthentication on its own. For an entry with dbd, an HTTP 403 from a Slack Web API call triggers headless renewal and one retry. In plain-text mode a renewal prints `dbd cookie expired. Refreshing...` (or the 403/near-expiry variant) to stderr.
 
 ## auth logout
 
@@ -168,9 +175,11 @@ This command is also run automatically at login time on Enterprise Grid accounts
 The auth command is implemented across several files:
 
 - `cmd/auth.go` contains Layer 1 pure functions: `AuthStatus`, `AuthLogout`, `AuthDefault`, `AuthWorkspaces`, `FormatEntryStatus`, `CanonicalDomain`.
-- `main.go` defines `makeLoginRunE` which injects Chromium CDP browser logic and signal handling for login and reauth. After a successful save it calls `AuthTest` + `GridWorkspaces` to populate `EnterpriseID` and `GridWorkspaces` on the keychain entry (best-effort).
-- `internal/browser/extractor.go` manages CDP session lifecycle and credential extraction from the browser environment (`Runtime.evaluate` for the xoxc token, `Network.getCookies` for the xoxd cookie). The `SLACKCLI_BROWSER`/`CHROME_APP` and `SLACKCLI_BROWSER_PROFILE`/`SLACKCLI_CHROME_PROFILE` env vars are read here.
-- `internal/keychain/keychain.go` provides Keychain read, write, delete, and list operations. `Entry` carries: `token` (xoxc), `cookie` (xoxd), `team_id` (per-workspace team ID, e.g. `T03EE7DCP`, populated at login and lazily by `slackcli open`), and two optional Enterprise Grid fields: `enterprise_id` and `grid_workspaces` (slice of sibling workspace domains).
+- `main.go` defines `makeLoginRunE`, browser-credential validation, metadata discovery, and save ordering for login and reauth. A Slack rejection from `auth.test` leaves Keychain unchanged; when Slack cannot be reached, the extracted credentials are saved unvalidated with a warning and an `auth status` hint. Enterprise Grid and team-ID metadata remain best effort.
+- `internal/browser/extractor.go` manages CDP session lifecycle and credential extraction from the browser environment (`Runtime.evaluate` for the xoxc token, `Network.getCookies` for the `d` and optional `dbd` cookies). It closes launched browsers through `Browser.close`. The `SLACKCLI_BROWSER`/`CHROME_APP` and `SLACKCLI_BROWSER_PROFILE`/`SLACKCLI_CHROME_PROFILE` env vars are read here.
+- `internal/keychain/keychain.go` provides Keychain read, write, delete, and list operations. `Entry` carries `token`, `cookie`, optional `dbd_cookie` with domain/path/expiry metadata, `team_id`, `enterprise_id`, and `grid_workspaces`.
+- `internal/session/session.go` coordinates proactive and HTTP-403-triggered dbd renewal, Keychain updates, Enterprise-wide cookie propagation, and the cross-process renewal lock. Auth inspection and setup remain passive.
+- `internal/slack/session_transport.go` injects current cookies, sends cookies only to Slack hosts, retries one DBSC Web API HTTP 403 after renewal, and preserves request bodies for write retries.
 - `internal/keychain/default.go` provides default workspace management: `SetDefault`, `GetDefault`, `DeleteDefault`, `ResolveDefault`. The default is stored as a Keychain item with service=`slackcli.bound` (signed release) or `slackcli` (dev builds), account=`__default__`, and value=workspace domain string. `DeleteDefault()` is a no-op when no default is stored.
 - `internal/slack/grid.go` implements `(*Client).GridWorkspaces(ctx, workspace)` which calls `client.userBoot` and returns `[]GridWorkspace{ID, Domain}`.
 

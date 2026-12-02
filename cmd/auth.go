@@ -37,12 +37,12 @@ type keychainStore interface {
 // keychain package.
 type realKeychain struct{}
 
-func (realKeychain) Load(ws string) (keychain.Entry, error)          { return keychain.Load(ws) }
-func (realKeychain) Save(e keychain.Entry) error                     { return keychain.Save(e) }
-func (realKeychain) List() ([]keychain.Entry, []string, error)       { return keychain.List() }
-func (realKeychain) Delete(ws string) error                          { return keychain.Delete(ws) }
-func (realKeychain) SetDefault(ws string) error                      { return keychain.SetDefault(ws) }
-func (realKeychain) ResolveDefault() (string, error)                 { return keychain.ResolveDefault() }
+func (realKeychain) Load(ws string) (keychain.Entry, error)    { return keychain.Load(ws) }
+func (realKeychain) Save(e keychain.Entry) error               { return keychain.Save(e) }
+func (realKeychain) List() ([]keychain.Entry, []string, error) { return keychain.List() }
+func (realKeychain) Delete(ws string) error                    { return keychain.Delete(ws) }
+func (realKeychain) SetDefault(ws string) error                { return keychain.SetDefault(ws) }
+func (realKeychain) ResolveDefault() (string, error)           { return keychain.ResolveDefault() }
 
 // NewAuthCmd builds the "auth" Cobra command tree.
 //
@@ -72,7 +72,7 @@ func NewAuthCmd(
 	// reauth
 	reauthCmd := &cobra.Command{
 		Use:   "reauth",
-		Short: "Re-authenticate, clearing existing Keychain credentials first",
+		Short: "Re-authenticate and replace credentials after validation",
 		RunE:  reauthRunE,
 	}
 	reauthCmd.Flags().String("workspace", "", "Slack workspace name or URL (e.g. myorg or myorg.slack.com)")
@@ -246,7 +246,7 @@ func AuthWorkspaces(ctx context.Context, kc keychainStore, workspace string) (st
 		return "", fmt.Errorf("loading credentials for %q: %w", ws, err)
 	}
 
-	client := slack.NewClient(entry.Token, entry.Cookie)
+	client := slack.NewClient(entry.Token, entry.Cookie, entry.DBDCookie)
 	grids, err := client.GridWorkspaces(ctx, ws)
 	if err != nil {
 		return "", fmt.Errorf("fetching grid workspaces: %w", err)
@@ -276,23 +276,60 @@ func AuthWorkspaces(ctx context.Context, kc keychainStore, workspace string) (st
 	return b.String(), nil
 }
 
-// FormatEntryStatus calls auth.test for one entry and returns a status line.
-// Exported so main.go tests can inspect it directly.
+// FormatEntryStatus calls auth.test for one entry and reports both current
+// Slack acceptance and the locally recorded DBSC cookie lifetime. It is
+// intentionally passive: status never launches Chromium or renews cookies.
 func FormatEntryStatus(e keychain.Entry) string {
-	client := slack.NewClient(e.Token, e.Cookie)
+	client := slack.NewClient(e.Token, e.Cookie, e.DBDCookie)
 	result, err := client.AuthTest()
-	age := time.Since(e.SavedAt).Round(time.Minute)
+	now := time.Now()
+	age := now.Sub(e.SavedAt).Round(time.Minute)
 	if err != nil {
-		return fmt.Sprintf("  %-40s  [network error: %v]\n", e.Workspace, err)
+		dbsc := formatDBSCStatus(e, now, false)
+		if strings.Contains(err.Error(), "403 Forbidden") {
+			return fmt.Sprintf(
+				"  %-40s  EXPIRED  (Slack rejected session: %v, saved %s ago, %s)\n    Run: slackcli auth reauth --workspace %s\n",
+				e.Workspace, err, age, dbsc, e.Workspace,
+			)
+		}
+		return fmt.Sprintf("  %-40s  UNKNOWN  (auth.test error: %v, %s)\n", e.Workspace, err, dbsc)
 	}
 	if !result.OK {
 		return fmt.Sprintf(
-			"  %-40s  EXPIRED  (error: %s, saved %s ago)\n    Run: slackcli auth reauth --workspace %s\n",
-			e.Workspace, result.Error, age, e.Workspace,
+			"  %-40s  EXPIRED  (error: %s, saved %s ago, %s)\n    Run: slackcli auth reauth --workspace %s\n",
+			e.Workspace, result.Error, age, formatDBSCStatus(e, now, false), e.Workspace,
 		)
 	}
-	return fmt.Sprintf("  %-40s  OK  (user: %s, team: %s, saved %s ago)\n",
-		e.Workspace, result.User, result.Team, age)
+	return fmt.Sprintf("  %-40s  VALID  (user: %s, team: %s, saved %s ago, %s)\n",
+		e.Workspace, result.User, result.Team, age, formatDBSCStatus(e, now, true))
+}
+
+func formatDBSCStatus(entry keychain.Entry, now time.Time, accepted bool) string {
+	if entry.DBDCookie == "" {
+		return "DBSC not detected"
+	}
+	prefix := "DBSC active"
+	if accepted {
+		prefix += ", accepted by Slack"
+	}
+	if entry.DBDCookieExpiresAt == nil {
+		return prefix + ", dbd expiry unknown"
+	}
+
+	expiresAt := entry.DBDCookieExpiresAt.UTC()
+	remaining := expiresAt.Sub(now)
+	if remaining > 0 {
+		return fmt.Sprintf("%s, dbd expires in %s at %s", prefix, roundedLifetime(remaining), expiresAt.Format(time.RFC3339))
+	}
+	return fmt.Sprintf("%s, dbd expired %s ago at %s; next normal command will renew automatically",
+		prefix, roundedLifetime(-remaining), expiresAt.Format(time.RFC3339))
+}
+
+func roundedLifetime(value time.Duration) string {
+	if value < time.Minute {
+		return "less than 1m"
+	}
+	return value.Round(time.Minute).String()
 }
 
 // ---------------------------------------------------------------------------

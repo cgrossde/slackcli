@@ -1,6 +1,6 @@
 # WebSocket Real-Time Connection
 
-How to connect to Slack's internal WebSocket gateway using the xoxc/xoxd credentials this tool already holds. This documents the private client protocol — not RTM, not Socket Mode.
+How slackcli connects to Slack's internal WebSocket gateway with its saved xoxc token plus `d` and optional DBSC-bound `dbd` cookies. This documents the private client protocol, not RTM or Socket Mode.
 
 ## Background
 
@@ -24,9 +24,9 @@ Required query parameters:
 | `token` | Keychain xoxc token | Same token used for all API calls |
 | `gateway_server` | `client.userBoot` response | Workspace-specific gateway ID |
 
-The `d=<xoxd>` cookie must be present on the WebSocket upgrade request. The connection is rejected if any of the three values (token, gateway_server, d cookie) are missing.
+The `d=<xoxd>` cookie must be present on the WebSocket upgrade request. DBSC-protected sessions also require the short-lived `dbd` cookie. Missing or rejected session cookies produce an HTTP 403 handshake response.
 
-The `wss-primary.slack.com` hostname is fixed. Some enterprise workspaces append `&enterprise_id=<ENTERPRISE_ID>` and may require the `d-s` cookie in addition to `d`.
+The `wss-primary.slack.com` hostname is fixed. The gateway URL is reusable across reconnects, but every connection obtains current cookies from the automatic session provider.
 
 ## Getting the Gateway Server ID
 
@@ -46,29 +46,24 @@ Alternatively, the value can be scraped from the active WebSocket URL in a live 
 
 ## Dialing the Connection
 
-Use `gorilla/websocket` (already in `go.sum` as a transitive dependency of slack-go). The upgrade request must carry the xoxd cookie, so a `http.Header` with the `Cookie` field must be passed to `websocket.Dialer.Dial`.
-
-The TLS connection should use the same uTLS/Chrome fingerprint as all other API calls (`internal/slack/client.go`) to avoid session revocation from fingerprint mismatch.
-
-Sketch:
+`internal/slack/websocket.go` uses `gorilla/websocket` with the same uTLS Chrome fingerprint and 15-second network timeout as HTTP API requests. The upgrade request sends the current browser cookies:
 
 ```go
-dialer := websocket.Dialer{
-    TLSClientConfig: tlsConfig, // same uTLS config as API calls
-    HandshakeTimeout: 45 * time.Second,
+cookie := "d=" + credentials.Cookie
+if credentials.DBDCookie != "" {
+    cookie += "; dbd=" + credentials.DBDCookie
 }
-
 headers := http.Header{}
-headers.Set("Cookie", "d="+xoxdCookie)
+headers.Set("Cookie", cookie)
 headers.Set("User-Agent", chromeUA)
+headers.Set("Origin", "https://app.slack.com")
 
-gwURL := fmt.Sprintf(
-    "wss://wss-primary.slack.com/?token=%s&gateway_server=%s",
-    xoxcToken, gatewayServer,
-)
-
-conn, _, err := dialer.Dial(gwURL, headers)
+conn, response, err := dialer.DialContext(ctx, gatewayURL, headers)
 ```
+
+The `dbd` pair is omitted when the workspace has no detected DBSC session. Callers do not read cookies directly from Keychain; `slack.SessionProvider` supplies them before every initial connection and reconnect.
+
+If the handshake returns HTTP 403 and the session has a dbd cookie, the client asks the provider for forced DBSC renewal and retries once. A second HTTP 403 returns an error with the exact `auth reauth --workspace …` recovery command. Other handshake failures do not launch Chromium.
 
 ## Event Stream
 
@@ -113,12 +108,13 @@ Response:
 {"type":"pong","reply_to":1}
 ```
 
-If no pong is received within ~4× the ping interval, treat the connection as dead and reconnect. On reconnect, call `client.counts` to reconcile any missed unread counts, then use `conversations.history` with `oldest=<last_seen_ts>` per channel to fetch missed messages.
+If the connection closes, `slackcli live` reconnects up to three times with 1 s, 3 s, and 9 s backoff. Each reconnect checks the saved dbd expiry and obtains current cookies. It does not interrupt a healthy connection solely because the saved cookie expires.
 
 ## Implementation Notes
 
-- The gateway_server ID should be fetched once at startup and cached for the session lifetime. It does not need to be re-fetched on reconnect.
-- The `gorilla/websocket` `Conn.SetReadDeadline` and `Conn.SetPongHandler` mechanism is the correct way to implement the deadman timer; do not use a goroutine that sleeps.
-- Unlike the API calls, the WebSocket connection carries the token in the URL query string, not the request body. This is Slack's design and cannot be changed.
-- Only one WebSocket connection per user session is needed regardless of how many channels are being monitored. All channels the user is a member of deliver events on the single connection.
+- The gateway server ID is fetched once at startup and reused for reconnects.
+- `internal/session` renews a known dbd at or below two minutes remaining. A WebSocket HTTP 403 forces one renewal and retry.
+- Interactive authentication and automatic renewal share the persistent-profile lock, so they cannot write Chromium profile state concurrently.
+- The token remains in the WebSocket URL query string because Slack's gateway protocol requires it.
+- One WebSocket connection receives events for all channels the user belongs to.
 - The `flannel=3`, `batch_presence_aware=1`, `no_query_on_subscribe=1`, and `lazy_channels=1` query parameters are sent by the official client but are not required for basic functionality.

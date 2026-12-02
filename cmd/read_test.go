@@ -60,7 +60,7 @@ func TestFormatMessage_headerLine(t *testing.T) {
 func TestFormatMessage_withCache(t *testing.T) {
 	cache := slack.NewUserCacheFromMap("example.slack.com", map[string]slack.CachedUser{
 		"UABC123DEF": {ID: "UABC123DEF", Name: "alice", DisplayName: "Alice Foo"},
-		"UXYZ987GHI": {ID: "UXYZ987GHI", Name: "bob",   DisplayName: "Bob Bar"},
+		"UXYZ987GHI": {ID: "UXYZ987GHI", Name: "bob", DisplayName: "Bob Bar"},
 	})
 
 	msg := slack.Message{
@@ -419,7 +419,7 @@ func TestFormatMessage_reactions(t *testing.T) {
 		Text: "great news",
 		Reactions: []slack.Reaction{
 			{Name: "thumbsup", Count: 5, Users: []string{"U2", "U3"}},
-			{Name: "ok_hand",  Count: 1, Users: []string{"U2"}},
+			{Name: "ok_hand", Count: 1, Users: []string{"U2"}},
 		},
 	}
 	// No selfID — bare counts.
@@ -833,9 +833,7 @@ func TestTryFetchThread_success(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	client := slack.NewClient("xoxc-test", "xoxd-test",
-		slackgo.OptionAPIURL(srv.URL+"/"),
-	)
+	client := slack.NewClient("xoxc-test", "xoxd-test", "", slackgo.OptionAPIURL(srv.URL+"/"))
 	entry := keychain.Entry{Workspace: "test.slack.com", Token: "xoxc-test", Cookie: "xoxd-test"}
 	ref := slack.MessageRef{Workspace: "test.slack.com", ChannelID: "C123", Ts: "1752672853.184209"}
 
@@ -863,9 +861,7 @@ func TestTryFetchThread_messageNotFound(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 
-	client := slack.NewClient("xoxc-test", "xoxd-test",
-		slackgo.OptionAPIURL(srv.URL+"/"),
-	)
+	client := slack.NewClient("xoxc-test", "xoxd-test", "", slackgo.OptionAPIURL(srv.URL+"/"))
 	entry := keychain.Entry{Workspace: "test.slack.com", Token: "xoxc-test", Cookie: "xoxd-test"}
 	ref := slack.MessageRef{Workspace: "test.slack.com", ChannelID: "CNOBODY", Ts: "1111111111.000000"}
 
@@ -951,9 +947,7 @@ func TestFetchThreadWithClient_channelCacheHit(t *testing.T) {
 	}
 
 	// Build a client using the test server (simulates the cached workspace).
-	client := slack.NewClient("xoxc-test", "xoxd-test",
-		slackgo.OptionAPIURL(srv.URL+"/"),
-	)
+	client := slack.NewClient("xoxc-test", "xoxd-test", "", slackgo.OptionAPIURL(srv.URL+"/"))
 	entry := keychain.Entry{Workspace: "cached.slack.com", Token: "xoxc-test", Cookie: "xoxd-test"}
 
 	// tryFetchThread directly (lower layer; does not touch the channel cache).

@@ -89,7 +89,7 @@ func Delete(args []string, flags DeleteFlags) (string, error) {
 		return "", err
 	}
 
-	client := slack.NewClient(entry.Token, entry.Cookie)
+	client := newSessionClient(entry)
 
 	// Resolve channel name to ID if the caller passed a name (e.g. "general").
 	if !looksLikeChannelID(channelID) {

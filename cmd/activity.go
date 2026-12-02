@@ -13,7 +13,6 @@ import (
 
 	"github.com/spf13/cobra"
 
-
 	"github.com/cgrossde/slackcli/internal/slack"
 )
 
@@ -142,7 +141,7 @@ func Activity(flags ActivityFlags) (string, error) {
 		return "", err
 	}
 
-	client := slack.NewClient(entry.Token, entry.Cookie)
+	client := newSessionClient(entry)
 
 	cache, err := slack.NewUserCache(workspace, client)
 	if err != nil {
@@ -170,7 +169,7 @@ func Activity(flags ActivityFlags) (string, error) {
 
 	// Fetch messages and channel names concurrently — independent operations.
 	var (
-		msgs     map[string]slack.Message
+		msgs      map[string]slack.Message
 		chanNames map[string]string
 	)
 	done := make(chan struct{}, 2)
@@ -218,8 +217,8 @@ func Activity(flags ActivityFlags) (string, error) {
 // won't find it — GetReply (conversations.replies) is used instead.
 func fetchActivityMessages(client *slack.Client, items []slack.ActivityItem) map[string]slack.Message {
 	type work struct {
-		key      string
-		item     slack.ActivityItem
+		key  string
+		item slack.ActivityItem
 	}
 
 	// Deduplicate by key before spawning goroutines.

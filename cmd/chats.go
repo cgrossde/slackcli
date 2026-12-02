@@ -108,7 +108,7 @@ func chatsFetch(flags ChatsFlags) ([]chatEntry, slack.ConversationListResult, er
 	if err != nil {
 		return nil, slack.ConversationListResult{}, err
 	}
-	client := slack.NewClient(entry.Token, entry.Cookie)
+	client := newSessionClient(entry)
 
 	cache, cacheErr := slack.NewUserCache(workspace, client)
 	if cacheErr != nil {

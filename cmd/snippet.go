@@ -1,8 +1,10 @@
 // Package cmd — snippet.go implements the "snippet" command group.
 //
 // Layer 1: SnippetCreate uploads a text snippet to a whitelisted channel.
-//          SnippetDelete deletes a snippet by file ID.
-//          SnippetTypes returns a formatted list of supported snippet types.
+//
+//	SnippetDelete deletes a snippet by file ID.
+//	SnippetTypes returns a formatted list of supported snippet types.
+//
 // Layer 2 wiring (presenter) is applied in main.go.
 package cmd
 
@@ -201,7 +203,7 @@ func SnippetCreate(args []string, flags SnippetCreateFlags, stdin io.Reader) (st
 		return "", err
 	}
 
-	client := slack.NewClient(entry.Token, entry.Cookie)
+	client := newSessionClient(entry)
 
 	channelID := flags.Channel
 	if !looksLikeChannelID(channelID) {
@@ -247,7 +249,7 @@ func SnippetDelete(fileID string, flags SnippetDeleteFlags) (string, error) {
 		return "", err
 	}
 
-	client := slack.NewClient(entry.Token, entry.Cookie)
+	client := newSessionClient(entry)
 	if err := client.DeleteSnippet(fileID); err != nil {
 		return "", err
 	}

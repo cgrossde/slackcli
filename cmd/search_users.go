@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"strings"
 
-
 	"github.com/cgrossde/slackcli/internal/slack"
 )
 
@@ -35,7 +34,7 @@ func SearchUsers(query, workspaceFlag string, jsonMode bool) (string, error) {
 		return "", err
 	}
 
-	client := slack.NewClient(entry.Token, entry.Cookie)
+	client := newSessionClient(entry)
 
 	cache, err := slack.NewUserCache(workspace, client)
 	if err != nil {

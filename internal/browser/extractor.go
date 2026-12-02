@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -35,10 +36,11 @@ import (
 )
 
 const (
-	cdpPort           = 9235
-	cdpStartupTimeout = 15 * time.Second
-	defaultTimeout    = 5 * time.Minute
-	pollInterval      = 2 * time.Second
+	cdpPort                = 9235
+	cdpStartupTimeout      = 15 * time.Second
+	browserShutdownTimeout = 5 * time.Second
+	defaultTimeout         = 5 * time.Minute
+	pollInterval           = 2 * time.Second
 )
 
 // tokenRE matches a valid Slack client (xoxc) token.
@@ -47,22 +49,35 @@ var tokenRE = regexp.MustCompile(`xoxc-[0-9]+-[0-9]+-[0-9]+-[0-9a-z]+`)
 // ErrBrowserClosed is returned when the browser is closed before authentication completes.
 var ErrBrowserClosed = errors.New("browser was closed before authentication completed")
 
-// Credentials holds the extracted Slack session credentials.
+// BrowserCookie is a cookie captured from Chromium with the metadata needed
+// to replay it outside the browser and decide when it needs renewal.
+type BrowserCookie struct {
+	Value     string
+	Domain    string
+	Path      string
+	ExpiresAt time.Time
+}
+
+// Credentials holds the Slack browser-session credentials.
 type Credentials struct {
 	Token     string
 	Cookie    string
+	DBDCookie BrowserCookie
 	Workspace string
 }
 
-// Options configures the extraction behaviour.
+// Options configures browser extraction.
 type Options struct {
-	// Timeout is the maximum time to wait for the user to log in.
+	// Timeout is the maximum time to wait for Slack to become authenticated.
 	// Defaults to 5 minutes.
 	Timeout time.Duration
+	// Headless runs full Chromium without displaying a window. The persistent
+	// profile is still used, including its DBSC session and signing key.
+	Headless bool
 }
 
-// Extract opens a visible Chromium-based browser window, navigates to the given Slack workspace
-// URL, waits for the user to authenticate, and returns the extracted credentials.
+// Extract opens Chromium, navigates to the given Slack workspace, waits for
+// authentication, and returns the current browser-session credentials.
 func Extract(ctx context.Context, workspace string, opts Options) (Credentials, error) {
 	if opts.Timeout == 0 {
 		opts.Timeout = defaultTimeout
@@ -82,44 +97,50 @@ func Extract(ctx context.Context, workspace string, opts Options) (Credentials, 
 	if err != nil {
 		return Credentials{}, fmt.Errorf("cannot determine Chromium browser profile directory: %w", err)
 	}
+	releaseProfile, err := acquireProfileLock(ctx, profileDir)
+	if err != nil {
+		return Credentials{}, err
+	}
+	defer releaseProfile()
+
+	// An interrupted renewal can leave headless Chromium on the CDP port. An
+	// interactive login attached to it would never show a window, so close it
+	// first. Holding the profile lock means no other slackcli is using it.
+	if !opts.Headless && cdpReachable(cdpPort) && cdpBrowserIsHeadless(cdpPort) {
+		if err := closeOrphanedHeadless(ctx, cdpPort); err != nil {
+			return Credentials{}, err
+		}
+	}
 
 	var browserCmd *exec.Cmd
 	if !cdpReachable(cdpPort) {
-		browserCmd, err = launchChromium(binary, profileDir, workspaceURL, cdpPort)
+		browserCmd, err = launchChromium(binary, profileDir, workspaceURL, cdpPort, opts.Headless)
 		if err != nil {
 			return Credentials{}, fmt.Errorf("failed to launch Chromium browser: %w", err)
 		}
+		defer stopLaunchedChromium(browserCmd, cdpPort)
 	} else {
 		slog.Debug("Chromium browser already running, reusing", "port", cdpPort)
 	}
 
 	if werr := waitForCDP(ctx, cdpPort, cdpStartupTimeout); werr != nil {
-		if browserCmd != nil {
-			browserCmd.Process.Kill() //nolint:errcheck
-		}
 		return Credentials{}, fmt.Errorf("Chromium browser CDP not available: %w", werr)
 	}
 
 	targetID, wsURL, nerr := cdpFindOrOpenPage(cdpPort, workspaceURL)
 	if nerr != nil {
-		if browserCmd != nil {
-			browserCmd.Process.Kill() //nolint:errcheck
-		}
 		return Credentials{}, nerr
 	}
 
 	creds, cerr := cdpExtractCredentials(ctx, wsURL, workspaceURL, opts.Timeout)
 
 	cdpCloseTab(cdpPort, targetID)
-	if browserCmd != nil {
-		browserCmd.Process.Kill() //nolint:errcheck
-	}
 
 	return creds, cerr
 }
 
-// cdpExtractCredentials connects to the CDP WebSocket for the given tab and
-// polls until both the xoxc token (from localStorage) and the "d" cookie are found.
+// cdpExtractCredentials connects to the CDP WebSocket and polls until the
+// xoxc token and d cookie are available. dbd is captured when the session uses DBSC.
 func cdpExtractCredentials(ctx context.Context, wsURL, workspaceURL string, timeout time.Duration) (Credentials, error) {
 	conn, err := cdpConnect(wsURL)
 	if err != nil {
@@ -161,23 +182,24 @@ func cdpExtractCredentials(ctx context.Context, wsURL, workspaceURL string, time
 		// Try to read xoxc from localStorage.
 		token := cdpReadLocalStorage(conn)
 
-		// Poll for the "d" cookie on slack.com.
+		// Poll for Slack session cookies. A DBSC-protected Chrome session adds
+		// the short-lived dbd cookie alongside the long-lived d cookie.
 		cookieRaw, cerr := conn.Send("Network.getCookies", map[string]any{
 			"urls": []string{"https://slack.com", workspaceURL},
 		})
 		if cerr != nil {
 			return Credentials{}, fmt.Errorf("Chromium browser connection lost (browser was closed?): %w", cerr)
 		}
-		xoxd := parseDCookie(cookieRaw)
+		xoxd, dbd := parseSlackCookies(cookieRaw)
 
-		slog.Debug("cdp poll result", "token_found", token != "", "cookie_found", xoxd != "")
+		slog.Debug("cdp poll result", "token_found", token != "", "cookie_found", xoxd != "", "dbd_found", dbd.Value != "")
 
 		if token != "" && xoxd != "" {
 			workspaceDomain := workspaceURL
 			if u, uErr := url.Parse(workspaceURL); uErr == nil && u.Host != "" {
 				workspaceDomain = u.Host
 			}
-			return Credentials{Token: token, Cookie: xoxd, Workspace: workspaceDomain}, nil
+			return Credentials{Token: token, Cookie: xoxd, DBDCookie: dbd, Workspace: workspaceDomain}, nil
 		}
 	}
 }
@@ -226,24 +248,40 @@ func cdpReadLocalStorage(conn *cdpConn) string {
 	return tok
 }
 
-// parseDCookie extracts the "d" session cookie value from a Network.getCookies result.
-func parseDCookie(result json.RawMessage) string {
+// parseSlackCookies extracts d and the optional DBSC-bound dbd cookie from a
+// Network.getCookies result. Cookie values are never logged.
+func parseSlackCookies(result json.RawMessage) (string, BrowserCookie) {
 	var r struct {
 		Cookies []struct {
-			Name   string `json:"name"`
-			Value  string `json:"value"`
-			Domain string `json:"domain"`
+			Name    string  `json:"name"`
+			Value   string  `json:"value"`
+			Domain  string  `json:"domain"`
+			Path    string  `json:"path"`
+			Expires float64 `json:"expires"`
 		} `json:"cookies"`
 	}
 	if json.Unmarshal(result, &r) != nil {
-		return ""
+		return "", BrowserCookie{}
 	}
+
+	var d string
+	var dbd BrowserCookie
 	for _, c := range r.Cookies {
-		if c.Name == "d" && strings.Contains(c.Domain, "slack.com") {
-			return c.Value
+		if !strings.Contains(c.Domain, "slack.com") {
+			continue
+		}
+		switch c.Name {
+		case "d":
+			d = c.Value
+		case "dbd":
+			dbd = BrowserCookie{Value: c.Value, Domain: c.Domain, Path: c.Path}
+			if c.Expires > 0 {
+				seconds, fraction := math.Modf(c.Expires)
+				dbd.ExpiresAt = time.Unix(int64(seconds), int64(fraction*float64(time.Second))).UTC()
+			}
 		}
 	}
-	return ""
+	return d, dbd
 }
 
 // ── Chromium browser launching ────────────────────────────────────────────────
@@ -413,15 +451,19 @@ func chromeProfileDir() (string, error) {
 	return chromiumProfileDir()
 }
 
-func launchChromium(binary, profileDir, targetURL string, port int) (*exec.Cmd, error) {
-	cmd := exec.Command(binary,
+func launchChromium(binary, profileDir, targetURL string, port int, headless bool) (*exec.Cmd, error) {
+	args := []string{
 		fmt.Sprintf("--remote-debugging-port=%d", port),
-		"--user-data-dir="+profileDir,
+		"--user-data-dir=" + profileDir,
 		"--no-first-run",
 		"--no-default-browser-check",
 		"--disable-sync",
-		targetURL,
-	)
+	}
+	if headless {
+		args = append(args, "--headless")
+	}
+	args = append(args, targetURL)
+	cmd := exec.Command(binary, args...)
 	cmd.Stdout = nil
 	cmd.Stderr = nil
 	cmd.Stdin = nil
@@ -431,10 +473,111 @@ func launchChromium(binary, profileDir, targetURL string, port int) (*exec.Cmd, 
 	return cmd, nil
 }
 
-// launchChrome is kept for package-local callers using the old helper.
+// stopLaunchedChromium asks Chromium to close through CDP so profile-backed
+// cookies and DBSC state are flushed. It force-kills only when CDP is gone or
+// Chromium does not exit within the shutdown deadline.
+func stopLaunchedChromium(cmd *exec.Cmd, port int) {
+	if cmd == nil || cmd.Process == nil {
+		return
+	}
+
+	if cdpReachable(port) {
+		if err := cdpCloseBrowser(port); err != nil {
+			slog.Debug("Chromium graceful close request failed", "err", err)
+		}
+	} else {
+		_ = cmd.Process.Kill()
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			slog.Debug("Chromium exited after close", "err", err)
+		}
+	case <-time.After(browserShutdownTimeout):
+		slog.Warn("Chromium did not exit after graceful close; force-killing")
+		_ = cmd.Process.Kill()
+		<-done
+	}
+}
+
+// cdpBrowserIsHeadless reports whether the browser on port runs headless.
+// Headless Chromium names itself HeadlessChrome in its version and user agent.
+func cdpBrowserIsHeadless(port int) bool {
+	resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/json/version", port)) //nolint:noctx
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	var version struct {
+		Browser   string `json:"Browser"`
+		UserAgent string `json:"User-Agent"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&version); err != nil {
+		return false
+	}
+	return isHeadlessVersion(version.Browser, version.UserAgent)
+}
+
+func isHeadlessVersion(browser, userAgent string) bool {
+	return strings.Contains(browser, "Headless") || strings.Contains(userAgent, "HeadlessChrome")
+}
+
+// closeOrphanedHeadless closes a headless browser that slackcli did not
+// launch in this process and waits for the CDP port to free up.
+func closeOrphanedHeadless(ctx context.Context, port int) error {
+	slog.Info("closing headless Chromium left by an interrupted session renewal", "port", port)
+	if err := cdpCloseBrowser(port); err != nil {
+		return fmt.Errorf("close leftover headless Chromium on port %d: %w\nQuit it and retry", port, err)
+	}
+	deadline := time.Now().Add(browserShutdownTimeout)
+	for cdpReachable(port) {
+		if time.Now().After(deadline) {
+			return fmt.Errorf("leftover headless Chromium on port %d did not exit within %s\nQuit it and retry", port, browserShutdownTimeout)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	return nil
+}
+
+func cdpCloseBrowser(port int) error {
+	resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/json/version", port)) //nolint:noctx
+	if err != nil {
+		return fmt.Errorf("get browser target: %w", err)
+	}
+	defer resp.Body.Close()
+
+	var version struct {
+		WebSocketDebuggerURL string `json:"webSocketDebuggerUrl"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&version); err != nil {
+		return fmt.Errorf("decode browser target: %w", err)
+	}
+	if version.WebSocketDebuggerURL == "" {
+		return errors.New("browser target has no WebSocket debugger URL")
+	}
+
+	conn, err := cdpConnect(version.WebSocketDebuggerURL)
+	if err != nil {
+		return fmt.Errorf("connect to browser target: %w", err)
+	}
+	defer conn.Close()
+	if _, err := conn.Send("Browser.close", nil); err != nil {
+		return fmt.Errorf("Browser.close: %w", err)
+	}
+	return nil
+}
+
 // Deprecated: use launchChromium.
 func launchChrome(binary, profileDir, targetURL string, port int) (*exec.Cmd, error) {
-	return launchChromium(binary, profileDir, targetURL, port)
+	return launchChromium(binary, profileDir, targetURL, port, false)
 }
 
 func cdpReachable(port int) bool {

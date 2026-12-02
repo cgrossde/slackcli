@@ -33,7 +33,7 @@ If you address these constraints inside the execution layer, you corrupt the out
 **Responsibility:** Talk to Slack. Return raw results.
 
 - Routes subcommands to Slack Web API calls
-- Handles authentication (xoxc token + xoxd cookie injection)
+- Handles browser-session authentication (xoxc token plus d and optional DBSC-bound dbd cookies)
 - Captures full API responses — no truncation, no annotation
 - Captures errors and exit status
 - Returns raw output upward to Layer 2 as `(string, error)`
@@ -103,11 +103,16 @@ On any non-zero exit:
 ## Authentication Flow
 
 ```
-internal/browser/   ← CDP-based credential extraction (auth subcommand)
-internal/slack/     ← HTTP client with xoxc + xoxd injection
+internal/browser/   ← interactive extraction and headless DBSC renewal through CDP
+internal/session/   ← expiry policy, cross-process coordination, Keychain persistence
+internal/slack/     ← session-aware HTTP/WebSocket transport and one-403 retry
 ```
 
-The `auth login` subcommand runs a visible browser, intercepts the xoxc token from API network traffic and localStorage, reads the xoxd cookie from browser storage state, and saves credentials to the macOS Keychain (one generic-password item per workspace, plus `__index__` and `__default__`).
+The `auth login` subcommand runs a visible Chromium-based browser, reads the xoxc token from localStorage, and reads the `d` and optional DBSC-bound `dbd` cookies from browser storage. It validates the complete credential set through `auth.test` before saving one generic-password item per workspace, plus `__index__` and `__default__`. A browser launched by slackcli closes through CDP `Browser.close` so persistent profile and DBSC state are flushed. Interactive login and automatic renewal share a profile lock.
+
+Normal read/write commands construct clients through `internal/session`. A saved dbd with two minutes or less remaining is renewed before the request. Session cookies are sent only to Slack hosts. An HTTP 403 from a Slack Web API call made with a dbd cookie renews the cookies and retries the request once; request bodies are replayed for writes. Renewed cookies are validated with `auth.test` before they replace the saved entry. WebSocket startup and reconnect apply the same policy without interrupting a healthy connection solely because the saved cookie expires. `auth status`, `auth workspaces`, and setup's existing-session check remain passive.
+
+Renewal launches installed Chromium in unified headless mode with the persistent profile, reloads the workspace, waits for Chrome to issue a changed or extended dbd, and closes Chromium gracefully. It uses the xoxc token already in Keychain and does not depend on localStorage token extraction. Cross-process locks serialize renewal and all profile writers. Renewed domain-wide cookies propagate to entries with the same Enterprise ID; when that ID is absent, `grid_workspaces` is used. The active entry must save successfully; sibling propagation is best effort.
 
 ### Who can read the items
 
@@ -128,11 +133,11 @@ Listing (`keychain.List`) reads the `__index__` item and loads each workspace th
 
 Manual signing experiments: `go build -tags keychainselftest -o <dir>/slackcli ./internal/keychain/selftest`, sign it, then `<dir>/slackcli mode|put|get|bound-get|del`. The self-test only touches the throwaway services `slackcli-selftest` and `slackcli-selftest.bound` and is never compiled into release builds.
 
-All subsequent commands load credentials from the Keychain and inject them as:
-- `Authorization: Bearer xoxc-...` header
-- `Cookie: d=xoxd-...` header
+All normal commands load xoxc from Keychain and obtain d/dbd through the session coordinator. Requests inject:
+- `Authorization: Bearer xoxc-...` where the endpoint requires it
+- `Cookie: d=xoxd-...` plus `dbd=...` when the browser session uses DBSC
 
-This is the same credential pair the Slack web app uses. No Slack app or bot token required.
+No Slack app or bot token is required. Browser-session credentials remain an unofficial Slack interface. `auth reauth` is the fallback for invalid xoxc/d credentials, an unusable browser profile, or a second HTTP 403 after renewal.
 
 ---
 
@@ -144,6 +149,7 @@ slackcli/
 ├── main_test.go                 Tests for run() and top-level routing
 ├── cmd/
 │   ├── auth.go                  Layer 1: auth subcommands (Cobra tree + pure functions)
+│   ├── session_client.go        production client factory bridge to internal/session
 │   ├── auth_test.go
 │   ├── chats.go                 list recent DMs, MPDMs, channels
 │   ├── chats_test.go
@@ -179,9 +185,15 @@ slackcli/
 │   └── snippet_test.go
 ├── internal/
 │   ├── browser/
-│   │   └── extractor.go         CDP-based credential extraction (Chrome DevTools Protocol; no Playwright)
+│   │   ├── extractor.go         interactive CDP credential extraction and browser lifecycle
+│   │   ├── renew.go             unified-headless DBSC cookie renewal
+│   │   └── profile_lock.go      cross-process Chromium profile lock
+│   ├── session/
+│   │   └── session.go           expiry policy, renewal lock, Keychain update and Enterprise propagation
+│   ├── filelock/                context-aware cross-process advisory locks
 │   ├── slack/
 │   │   ├── client.go            HTTP client with cookie injection; FetchFileBytes, GetFileInfo
+│   │   ├── session_transport.go automatic cookie injection, one-403 HTTP retry and request replay
 │   │   ├── auth.go              auth.test
 │   │   ├── conversations.go     conversations.history, conversations.replies; GetHistory; Message.Files, Message.Reactions, Message.Attachments; HistoryParams, HistoryResult; `(*Client).OpenIM(ctx, userID)` — open/resume 1:1 DM
 │   │   ├── deeplink.go          DeepLinkChannel, DeepLinkMessage, DeepLinkFile, DeepLinkWorkspace — pure slack:// URL builders
