@@ -62,6 +62,12 @@ func SetProgressWriter(w io.Writer) {
 	progressOut = w
 }
 
+// Notify writes a user-facing notice through the progress writer: to stderr
+// in plain-text mode, nowhere in --json mode.
+func Notify(message string) {
+	notifyProgress(message)
+}
+
 func notifyProgress(message string) {
 	progressMu.Lock()
 	defer progressMu.Unlock()

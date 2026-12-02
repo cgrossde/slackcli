@@ -7,7 +7,6 @@ package cmd
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -196,43 +195,6 @@ func resolveWorkspace(flag string) (string, error) {
 		return CanonicalDomain(flag), nil
 	}
 	return keychain.ResolveDefault()
-}
-
-// loadCredentials resolves the keychain entry for workspace, applying an
-// Enterprise Grid fallback: if the exact domain is not saved (e.g. the URL
-// carries the org-level host "acme.enterprise.slack.com" but credentials were
-// stored under a member workspace like "acme.slack.com"), we retry with
-// keychain.ResolveDefault. The returned workspace string reflects whichever
-// domain was actually used to load the entry.
-func loadCredentials(workspace string) (string, keychain.Entry, error) {
-	entry, err := keychain.Load(workspace)
-	if err == nil {
-		return workspace, entry, nil
-	}
-	if !errors.Is(err, keychain.ErrNotFound) {
-		return "", keychain.Entry{}, fmt.Errorf(
-			"no credentials for workspace %q (run: slackcli auth login --workspace %s): %w",
-			workspace, workspace, err,
-		)
-	}
-	// Enterprise Grid: the domain in the URL is the org host, not the member
-	// workspace the user logged into. Fall back to the stored default.
-	def, defErr := keychain.ResolveDefault()
-	if defErr != nil {
-		// Surface the original workspace in the error so the user knows what was tried.
-		return "", keychain.Entry{}, fmt.Errorf(
-			"no credentials for workspace %q (run: slackcli auth login --workspace %s): %w",
-			workspace, workspace, err,
-		)
-	}
-	entry, err = keychain.Load(def)
-	if err != nil {
-		return "", keychain.Entry{}, fmt.Errorf(
-			"no credentials for workspace %q (run: slackcli auth login --workspace %s): %w",
-			def, def, err,
-		)
-	}
-	return def, entry, nil
 }
 
 // gridWorkspaces returns the sibling workspace domains stored in the keychain

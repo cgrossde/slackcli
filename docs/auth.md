@@ -121,6 +121,8 @@ Flags:
 
 - `--workspace` (optional) — Workspace domain to set as default. Omit to print the resolved default.
 
+Enterprise Grid: the default, like `--workspace`, may name any workspace in a saved organization (for example `acme-eng.slack.com` when credentials are saved for `acme.enterprise.slack.com`). Commands look for credentials in this order: the entry saved under that exact name; the saved entry whose `grid_workspaces` lists it; the same after refreshing every saved entry's `grid_workspaces` from Slack (the refreshed lists are saved); the default workspace. When the stored default itself has no credentials and exactly one workspace is saved, commands use that workspace, make it the default, and print a notice. An explicit `--workspace` never changes the default. When nothing matches, the error lists the saved workspaces and the commands that fix it.
+
 Behaviour:
 
 - **With `--workspace`:** Canonicalises the name (e.g. myorg → myorg.slack.com) and stores it as the persistent default in the Keychain under account `__default__`.
