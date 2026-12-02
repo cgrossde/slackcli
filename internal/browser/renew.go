@@ -16,9 +16,10 @@ type RenewedSession struct {
 }
 
 // RenewDBD launches unified headless Chromium with slackcli's persistent
-// profile, reloads the workspace so Chrome can perform DBSC renewal, and
-// returns the resulting d and dbd cookies. It does not read localStorage or
-// require an interactive login flow.
+// profile, drops the profile's dbd and reloads the workspace so Chrome performs
+// DBSC renewal, and returns the resulting d and dbd cookies. A profile dbd that
+// already differs from previous is returned without renewal. It does not read
+// localStorage or require an interactive login flow.
 func RenewDBD(ctx context.Context, workspace string, previous BrowserCookie, timeout time.Duration) (RenewedSession, error) {
 	if timeout <= 0 {
 		timeout = 20 * time.Second
@@ -68,6 +69,33 @@ func RenewDBD(ctx context.Context, workspace string, previous BrowserCookie, tim
 	if _, err := conn.Send("Network.enable", nil); err != nil {
 		return RenewedSession{}, fmt.Errorf("Network.enable failed: %w", err)
 	}
+	readCookies := func() (string, BrowserCookie, error) {
+		rawCookies, err := conn.Send("Network.getCookies", map[string]any{
+			"urls": []string{"https://slack.com", workspaceURL},
+		})
+		if err != nil {
+			return "", BrowserCookie{}, fmt.Errorf("read renewed Slack cookies: %w", err)
+		}
+		d, dbd := parseSlackCookies(rawCookies)
+		return d, dbd, nil
+	}
+
+	d, dbd, err := readCookies()
+	if err != nil {
+		return RenewedSession{}, err
+	}
+	if d != "" && dbd.Value != "" && cookieRenewed(previous, dbd) {
+		return RenewedSession{Cookie: d, DBDCookie: dbd}, nil
+	}
+	// Chromium refreshes a DBSC session only when a request lacks the bound
+	// cookie; while dbd is unexpired a reload just sends it again.
+	if dbd.Value != "" {
+		if _, err := conn.Send("Network.deleteCookies", map[string]any{
+			"name": "dbd", "domain": dbd.Domain, "path": dbd.Path,
+		}); err != nil {
+			return RenewedSession{}, fmt.Errorf("drop expiring dbd cookie: %w", err)
+		}
+	}
 	if _, err := conn.Send("Page.reload", map[string]any{"ignoreCache": true}); err != nil {
 		return RenewedSession{}, fmt.Errorf("reload Slack workspace: %w", err)
 	}
@@ -75,13 +103,10 @@ func RenewDBD(ctx context.Context, workspace string, previous BrowserCookie, tim
 	timeoutCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	for {
-		rawCookies, cookieErr := conn.Send("Network.getCookies", map[string]any{
-			"urls": []string{"https://slack.com", workspaceURL},
-		})
-		if cookieErr != nil {
-			return RenewedSession{}, fmt.Errorf("read renewed Slack cookies: %w", cookieErr)
+		d, dbd, err := readCookies()
+		if err != nil {
+			return RenewedSession{}, err
 		}
-		d, dbd := parseSlackCookies(rawCookies)
 		if d != "" && dbd.Value != "" && cookieRenewed(previous, dbd) {
 			return RenewedSession{Cookie: d, DBDCookie: dbd}, nil
 		}
