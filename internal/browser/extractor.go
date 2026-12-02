@@ -74,6 +74,24 @@ type Options struct {
 	// Headless runs full Chromium without displaying a window. The persistent
 	// profile is still used, including its DBSC session and signing key.
 	Headless bool
+	// TeamID is the workspace (T…) used at the previous login, if known. On an
+	// Enterprise organization URL, login opens it directly instead of stopping
+	// at the Workspace Directory.
+	TeamID string
+}
+
+// WorkspaceHost returns the canonical host for a workspace argument, such as
+// "acme.enterprise.slack.com" for "acme.enterprise" or a full URL.
+func WorkspaceHost(workspace string) (string, error) {
+	workspaceURL, err := normalizeWorkspaceURL(workspace)
+	if err != nil {
+		return "", err
+	}
+	u, err := url.Parse(workspaceURL)
+	if err != nil {
+		return "", err
+	}
+	return u.Host, nil
 }
 
 // Extract opens Chromium, navigates to the given Slack workspace, waits for
@@ -132,7 +150,7 @@ func Extract(ctx context.Context, workspace string, opts Options) (Credentials, 
 		return Credentials{}, nerr
 	}
 
-	creds, cerr := cdpExtractCredentials(ctx, wsURL, workspaceURL, opts.Timeout)
+	creds, cerr := cdpExtractCredentials(ctx, cdpPort, wsURL, workspaceURL, opts.TeamID, opts.Timeout)
 
 	cdpCloseTab(cdpPort, targetID)
 
@@ -141,7 +159,13 @@ func Extract(ctx context.Context, workspace string, opts Options) (Credentials, 
 
 // cdpExtractCredentials connects to the CDP WebSocket and polls until the
 // xoxc token and d cookie are available. dbd is captured when the session uses DBSC.
-func cdpExtractCredentials(ctx context.Context, wsURL, workspaceURL string, timeout time.Duration) (Credentials, error) {
+//
+// The token is read from every open Slack tab, not only the watched one,
+// because opening a workspace from the Enterprise Workspace Directory starts
+// a new tab. When the watched tab stays on an Enterprise organization's
+// directory — signed in, but with no workspace open, so no token —
+// workspacePicker opens a workspace, preferring the one used before (teamID).
+func cdpExtractCredentials(ctx context.Context, port int, wsURL, workspaceURL, teamID string, timeout time.Duration) (Credentials, error) {
 	conn, err := cdpConnect(wsURL)
 	if err != nil {
 		return Credentials{}, fmt.Errorf("cannot connect to Chromium DevTools: %w", err)
@@ -156,6 +180,8 @@ func cdpExtractCredentials(ctx context.Context, wsURL, workspaceURL string, time
 	timeoutCtx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 
+	picker := newWorkspacePicker(workspaceURL, teamID)
+
 	for {
 		select {
 		case <-timeoutCtx.Done():
@@ -167,20 +193,15 @@ func cdpExtractCredentials(ctx context.Context, wsURL, workspaceURL string, time
 		}
 
 		// Poll current tab URL via Runtime.evaluate so we know where we are.
-		if urlRaw, evalErr := conn.Send("Runtime.evaluate", map[string]any{
-			"expression":    "location.href",
-			"returnByValue": true,
-		}); evalErr == nil {
-			var result struct {
-				Result struct{ Value string }
-			}
-			if json.Unmarshal(urlRaw, &result) == nil {
-				slog.Debug("cdp poll", "url", result.Result.Value)
-			}
-		}
+		currentURL := cdpEvaluateString(conn, "location.href")
+		slog.Debug("cdp poll", "url", currentURL)
 
-		// Try to read xoxc from localStorage.
+		// Try to read xoxc from localStorage, in this tab first, then in any
+		// other Slack tab, such as a workspace opened from the directory.
 		token := cdpReadLocalStorage(conn)
+		if token == "" {
+			token = cdpReadTokenFromOtherTabs(port, wsURL)
+		}
 
 		// Poll for Slack session cookies. A DBSC-protected Chrome session adds
 		// the short-lived dbd cookie alongside the long-lived d cookie.
@@ -194,6 +215,19 @@ func cdpExtractCredentials(ctx context.Context, wsURL, workspaceURL string, time
 
 		slog.Debug("cdp poll result", "token_found", token != "", "cookie_found", xoxd != "", "dbd_found", dbd.Value != "")
 
+		// Signed in, but no workspace is open, so there is no token yet.
+		if token == "" && xoxd != "" {
+			switch action := picker.next(currentURL); action.kind {
+			case pickerNavigate:
+				slog.Info("opening a Slack workspace to complete login", "url", action.url)
+				if _, err := conn.Send("Page.navigate", map[string]any{"url": action.url}); err != nil {
+					slog.Debug("navigation failed", "url", action.url, "err", err)
+				}
+			case pickerOpenFromDirectory:
+				cdpOpenDirectoryWorkspace(conn, picker.orgHost)
+			}
+		}
+
 		if token != "" && xoxd != "" {
 			workspaceDomain := workspaceURL
 			if u, uErr := url.Parse(workspaceURL); uErr == nil && u.Host != "" {
@@ -202,6 +236,139 @@ func cdpExtractCredentials(ctx context.Context, wsURL, workspaceURL string, time
 			return Credentials{Token: token, Cookie: xoxd, DBDCookie: dbd, Workspace: workspaceDomain}, nil
 		}
 	}
+}
+
+func cdpEvaluateString(conn *cdpConn, expression string) string {
+	raw, err := conn.Send("Runtime.evaluate", map[string]any{
+		"expression":    expression,
+		"returnByValue": true,
+	})
+	if err != nil {
+		return ""
+	}
+	var result struct {
+		Result struct{ Value string }
+	}
+	if json.Unmarshal(raw, &result) != nil {
+		return ""
+	}
+	return result.Result.Value
+}
+
+func onHost(rawURL, host string) bool {
+	u, err := url.Parse(rawURL)
+	return err == nil && host != "" && strings.EqualFold(u.Host, host)
+}
+
+// cdpReadTokenFromOtherTabs reads the xoxc token from every Slack page target
+// except the one at skipWS.
+func cdpReadTokenFromOtherTabs(port int, skipWS string) string {
+	targets, err := cdpListTargets(port)
+	if err != nil {
+		return ""
+	}
+	for _, t := range targets {
+		if t.Type != "page" || t.WS == "" || t.WS == skipWS || !isSlackPageURL(t.URL) {
+			continue
+		}
+		conn, err := cdpConnect(t.WS)
+		if err != nil {
+			continue
+		}
+		token := cdpReadLocalStorage(conn)
+		conn.Close()
+		if token != "" {
+			slog.Debug("xoxc token found in another Slack tab", "url", t.URL)
+			return token
+		}
+	}
+	return ""
+}
+
+func cdpListTargets(port int) ([]cdpTarget, error) {
+	resp, err := http.Get(fmt.Sprintf("http://127.0.0.1:%d/json/list", port)) //nolint:noctx
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	var targets []cdpTarget
+	if err := json.NewDecoder(resp.Body).Decode(&targets); err != nil {
+		return nil, err
+	}
+	return targets, nil
+}
+
+func isSlackPageURL(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Scheme != "https" {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "slack.com" || strings.HasSuffix(host, ".slack.com")
+}
+
+// directoryLinksJS collects every link on the page so the Go side can choose
+// a workspace to open.
+const directoryLinksJS = `JSON.stringify([...document.querySelectorAll('a[href]')].map(a => a.href))`
+
+// cdpOpenDirectoryWorkspace opens one workspace listed on an Enterprise
+// Workspace Directory. It navigates the watched tab to the first workspace
+// link; when the page has no usable link it clicks the first "Launch" button,
+// whose new tab cdpReadTokenFromOtherTabs then watches. It reports whether it
+// opened anything.
+func cdpOpenDirectoryWorkspace(conn *cdpConn, orgHost string) bool {
+	var hrefs []string
+	if raw := cdpEvaluateString(conn, directoryLinksJS); raw != "" {
+		_ = json.Unmarshal([]byte(raw), &hrefs)
+	}
+	if target := pickWorkspaceLaunchURL(hrefs, orgHost); target != "" {
+		slog.Info("opening a workspace from the Enterprise Workspace Directory", "url", target)
+		if _, err := conn.Send("Page.navigate", map[string]any{"url": target}); err == nil {
+			return true
+		}
+	}
+	clicked := cdpEvaluateString(conn, `(() => {
+		const el = [...document.querySelectorAll('button, a, [role="button"]')]
+			.find(e => /launch in slack/i.test(e.textContent || ''));
+		if (!el) return '';
+		el.click();
+		return 'clicked';
+	})()`)
+	if clicked != "" {
+		slog.Info("opened a workspace from the Enterprise Workspace Directory via its Launch button")
+		return true
+	}
+	slog.Debug("no workspace link found on the Enterprise Workspace Directory")
+	return false
+}
+
+// pickWorkspaceLaunchURL chooses the first link that opens a workspace in the
+// Slack web client: an app.slack.com/client/<team> link, or a link to another
+// workspace host under the same Enterprise organization (only for hosts such
+// as acme.enterprise.slack.com, never plain *.slack.com, where siblings like
+// status.slack.com are not workspaces). orgHost is the directory's own host.
+func pickWorkspaceLaunchURL(hrefs []string, orgHost string) string {
+	orgHost = strings.ToLower(orgHost)
+	orgSuffix := ""
+	if i := strings.Index(orgHost, "."); i >= 0 {
+		orgSuffix = orgHost[i:] // e.g. ".enterprise.slack.com"
+	}
+	var sibling string
+	for _, href := range hrefs {
+		u, err := url.Parse(href)
+		if err != nil || u.Scheme != "https" {
+			continue
+		}
+		host := strings.ToLower(u.Hostname())
+		if host == "app.slack.com" && strings.HasPrefix(u.Path, "/client/") && len(u.Path) > len("/client/") {
+			return href
+		}
+		if sibling == "" && orgSuffix != ".slack.com" && orgSuffix != "" && host != orgHost && strings.HasSuffix(host, orgSuffix) &&
+			strings.Count(host, ".") == strings.Count(orgHost, ".") {
+			sibling = href
+		}
+	}
+	return sibling
 }
 
 // cdpReadLocalStorage reads the xoxc token from Slack's localStorage via CDP Runtime.evaluate.

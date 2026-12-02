@@ -330,3 +330,87 @@ func TestIsHeadlessVersion(t *testing.T) {
 		}
 	}
 }
+
+func TestPickWorkspaceLaunchURL(t *testing.T) {
+	tests := []struct {
+		name    string
+		hrefs   []string
+		orgHost string
+		want    string
+	}{
+		{
+			name: "web client link wins over sibling host",
+			hrefs: []string{
+				"https://sap.enterprise.slack.com/",
+				"https://sap-btp.enterprise.slack.com/",
+				"https://app.slack.com/client/T012AB3CD",
+			},
+			orgHost: "sap.enterprise.slack.com",
+			want:    "https://app.slack.com/client/T012AB3CD",
+		},
+		{
+			name: "sibling workspace host in the same organization",
+			hrefs: []string{
+				"https://slack.com/help",
+				"https://sap.enterprise.slack.com/admin",
+				"https://sap-btp.enterprise.slack.com/",
+			},
+			orgHost: "sap.enterprise.slack.com",
+			want:    "https://sap-btp.enterprise.slack.com/",
+		},
+		{
+			name:    "bare web client link is not a workspace",
+			hrefs:   []string{"https://app.slack.com/client/", "https://slack.com/intl/en-gb/"},
+			orgHost: "sap.enterprise.slack.com",
+			want:    "",
+		},
+		{
+			name:    "plain workspace never treats other slack.com hosts as siblings",
+			hrefs:   []string{"https://status.slack.com/", "https://api.slack.com/"},
+			orgHost: "acme.slack.com",
+			want:    "",
+		},
+		{
+			name:    "non-https links are ignored",
+			hrefs:   []string{"slack://open?team=T1", "http://app.slack.com/client/T1"},
+			orgHost: "sap.enterprise.slack.com",
+			want:    "",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := pickWorkspaceLaunchURL(tt.hrefs, tt.orgHost); got != tt.want {
+				t.Fatalf("pickWorkspaceLaunchURL() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestIsSlackPageURL(t *testing.T) {
+	tests := map[string]bool{
+		"https://app.slack.com/client/T1":   true,
+		"https://sap.enterprise.slack.com/": true,
+		"https://slack.com/signin":          true,
+		"https://evil-slack.com/":           false,
+		"https://slack.com.example.com/":    false,
+		"chrome://newtab/":                  false,
+		"http://app.slack.com/client/T1":    false,
+	}
+	for rawURL, want := range tests {
+		if got := isSlackPageURL(rawURL); got != want {
+			t.Errorf("isSlackPageURL(%q) = %v, want %v", rawURL, got, want)
+		}
+	}
+}
+
+func TestOnHost(t *testing.T) {
+	if !onHost("https://SAP.enterprise.slack.com/", "sap.enterprise.slack.com") {
+		t.Error("onHost should match the organization host case-insensitively")
+	}
+	if onHost("https://app.slack.com/client/T1", "sap.enterprise.slack.com") {
+		t.Error("onHost matched a different host")
+	}
+	if onHost("https://sap.enterprise.slack.com/", "") {
+		t.Error("onHost matched an empty host")
+	}
+}

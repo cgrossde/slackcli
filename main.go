@@ -231,6 +231,21 @@ type browserLoginClient interface {
 // credentials are saved unvalidated — they came from a signed-in browser, and
 // discarding them would force the user through the whole login again — and the
 // returned warning says so.
+// previousTeamID returns the workspace team ID saved by the last login for
+// workspace, so a new login can reopen that workspace. It returns "" when
+// nothing usable is saved.
+func previousTeamID(workspace string) string {
+	host, err := browser.WorkspaceHost(workspace)
+	if err != nil {
+		return ""
+	}
+	entry, err := keychain.Load(host)
+	if err != nil {
+		return ""
+	}
+	return entry.TeamID
+}
+
 func validateAndSaveBrowserCredentials(
 	ctx context.Context,
 	creds browser.Credentials,
@@ -280,6 +295,11 @@ func validateAndSaveBrowserCredentials(
 	}
 	if teamID, teamErr := client.TeamID(ctx, creds.Workspace); teamErr == nil {
 		entry.TeamID = teamID
+	} else {
+		// client.userBoot cannot match an Enterprise organization host to one
+		// of its workspaces. auth.test names the workspace the token belongs
+		// to, which is the one the next login should reopen.
+		entry.TeamID = auth.TeamID
 	}
 
 	if err := save(entry); err != nil {
@@ -305,7 +325,7 @@ func makeLoginRunE(stdout, stderr io.Writer) func(*cobra.Command, []string) erro
 		start := time.Now()
 		slog.Info("opening browser", "workspace", workspace)
 
-		creds, err := browser.Extract(ctx, workspace, browser.Options{})
+		creds, err := browser.Extract(ctx, workspace, browser.Options{TeamID: previousTeamID(workspace)})
 		elapsed := time.Since(start)
 
 		if err != nil {
@@ -345,7 +365,7 @@ func makeLoginRunE(stdout, stderr io.Writer) func(*cobra.Command, []string) erro
 // progress directly to stdout and returns a plain error (no presenter footer).
 func makeSetupLoginFunc(stdout io.Writer) cmd.LoginFunc {
 	return func(ctx context.Context, workspace string) error {
-		creds, err := browser.Extract(ctx, workspace, browser.Options{})
+		creds, err := browser.Extract(ctx, workspace, browser.Options{TeamID: previousTeamID(workspace)})
 		if err != nil {
 			return err
 		}

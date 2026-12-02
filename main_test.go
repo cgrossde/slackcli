@@ -207,6 +207,7 @@ type stubBrowserLoginClient struct {
 	authErr error
 	grids   []slack.GridWorkspace
 	teamID  string
+	teamErr error
 }
 
 func (s stubBrowserLoginClient) AuthTest() (slack.AuthTestResult, error) {
@@ -218,7 +219,7 @@ func (s stubBrowserLoginClient) GridWorkspaces(context.Context, string) ([]slack
 }
 
 func (s stubBrowserLoginClient) TeamID(context.Context, string) (string, error) {
-	return s.teamID, nil
+	return s.teamID, s.teamErr
 }
 
 func TestValidateAndSaveBrowserCredentials_rejectionDoesNotSave(t *testing.T) {
@@ -347,5 +348,20 @@ func TestReauthHint(t *testing.T) {
 	}
 	if got := reauthHint(""); !strings.Contains(got, "--workspace <workspace>") || !strings.Contains(got, "auth status") {
 		t.Fatalf("reauthHint without workspace = %q", got)
+	}
+}
+
+func TestValidateAndSaveBrowserCredentials_enterpriseOrgSavesAuthTeam(t *testing.T) {
+	creds := browser.Credentials{Workspace: "sap.enterprise.slack.com", Token: "xoxc-test", Cookie: "xoxd-test"}
+	client := stubBrowserLoginClient{
+		auth:    slack.AuthTestResult{OK: true, TeamID: "T0WORKSPACE", EnterpriseID: "E0ORG"},
+		teamErr: errors.New(`client.userBoot: workspace "sap.enterprise.slack.com" not found`),
+	}
+	got, _, err := validateAndSaveBrowserCredentials(context.Background(), creds, client, func(keychain.Entry) error { return nil })
+	if err != nil {
+		t.Fatalf("validateAndSaveBrowserCredentials() error = %v", err)
+	}
+	if got.TeamID != "T0WORKSPACE" {
+		t.Fatalf("TeamID = %q, want auth.test team for the next login", got.TeamID)
 	}
 }
