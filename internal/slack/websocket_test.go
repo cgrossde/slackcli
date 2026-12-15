@@ -2,7 +2,9 @@ package slack
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -10,7 +12,35 @@ import (
 	"testing"
 
 	gorilla "github.com/gorilla/websocket"
+	utls "github.com/refraction-networking/utls"
 )
+
+// TestChromeHTTP1ClientRejectsH2 verifies the Chrome-fingerprinted handshake
+// negotiates http/1.1 even when the server prefers h2.  An h2 selection makes
+// gorilla's HTTP/1.1 upgrade fail with "malformed HTTP response".
+func TestChromeHTTP1ClientRejectsH2(t *testing.T) {
+	srv := httptest.NewUnstartedServer(http.NotFoundHandler())
+	srv.TLS = &tls.Config{NextProtos: []string{"h2", "http/1.1"}}
+	srv.StartTLS()
+	defer srv.Close()
+
+	conn, err := net.Dial("tcp", srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	uconn, err := chromeHTTP1Client(conn, &utls.Config{ServerName: "example.com", InsecureSkipVerify: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := uconn.HandshakeContext(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := uconn.ConnectionState().NegotiatedProtocol; got != "http/1.1" {
+		t.Fatalf("NegotiatedProtocol = %q, want http/1.1", got)
+	}
+}
 
 // TestParseEvent verifies that wsRaw unmarshals correctly and that
 // the Event struct is populated from it.
@@ -309,5 +339,25 @@ func TestDialWebSocketRenewsRejectedHandshake(t *testing.T) {
 	_ = connection.Close()
 	if provider.refreshCalls != 1 {
 		t.Fatalf("refresh calls = %d, want 1", provider.refreshCalls)
+	}
+}
+
+func TestDialWebSocketErrorRedactsToken(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
+		http.Error(response, "unavailable", http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(server.Close)
+
+	client := &Client{cookie: "d-cookie"}
+	wsURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/?token=xoxc-secret-token&gateway_server=T03EE7DCP"
+	_, err := client.DialWebSocket(context.Background(), wsURL)
+	if err == nil {
+		t.Fatal("DialWebSocket succeeded, want error")
+	}
+	if strings.Contains(err.Error(), "xoxc-secret-token") {
+		t.Fatalf("error leaks token: %v", err)
+	}
+	if !strings.Contains(err.Error(), "gateway_server=T03EE7DCP") {
+		t.Fatalf("error lost gateway context: %v", err)
 	}
 }

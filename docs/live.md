@@ -202,4 +202,4 @@ The thread root fetch happens on every reply event that passes other filters; th
 **Channel names**: displayed as-is from the event payload where present;
 falls back to the raw channel ID otherwise.
 
-**TLS and session cookies**: the WebSocket connection uses the same uTLS Chrome fingerprint as the HTTP client. The upgrade request sends `d` and, for a DBSC session, `dbd`. A Slack HTTP 403 renews the browser session and retries the handshake once.
+**TLS and session cookies**: the WebSocket connection uses the same uTLS Chrome fingerprint as the HTTP client, with ALPN restricted to `http/1.1` so edges that prefer HTTP/2 still accept the upgrade (see `docs/websocket.md`). The upgrade request sends `d` and, for a DBSC session, `dbd`. A Slack HTTP 403 renews the browser session and retries the handshake once.

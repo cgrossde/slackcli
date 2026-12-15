@@ -215,7 +215,7 @@ func (c *Client) DialWebSocket(ctx context.Context, gatewayServer string) (*WSCo
 	}
 	if err != nil {
 		closeResponse(response)
-		return nil, fmt.Errorf("dial websocket %s: %w", gatewayServer, err)
+		return nil, fmt.Errorf("dial websocket %s: %w", redactGatewayURL(gatewayServer), err)
 	}
 
 	ws := &WSConn{
@@ -237,6 +237,21 @@ func (c *Client) DialWebSocket(ctx context.Context, gatewayServer string) (*WSCo
 
 	go ws.pingLoop()
 	return ws, nil
+}
+
+// redactGatewayURL hides the xoxc token in a gateway URL so dial errors can be
+// logged.  Unparseable input is replaced entirely rather than echoed.
+func redactGatewayURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "<invalid gateway URL>"
+	}
+	q := u.Query()
+	if q.Has("token") {
+		q.Set("token", "REDACTED")
+		u.RawQuery = q.Encode()
+	}
+	return u.String()
 }
 
 func dialWebSocket(ctx context.Context, gatewayServer string, credentials SessionCredentials) (*gorilla.Conn, *http.Response, error) {
@@ -418,9 +433,11 @@ func utlsDialTLS() func(ctx context.Context, network, addr string) (net.Conn, er
 			return nil, err
 		}
 
-		uconn := utls.UClient(tcpConn, &utls.Config{
-			ServerName: host,
-		}, utls.HelloChrome_Auto)
+		uconn, err := chromeHTTP1Client(tcpConn, &utls.Config{ServerName: host})
+		if err != nil {
+			_ = tcpConn.Close()
+			return nil, err
+		}
 
 		if err := uconn.HandshakeContext(ctx); err != nil {
 			_ = tcpConn.Close()
@@ -438,4 +455,26 @@ func utlsDialTLS() func(ctx context.Context, network, addr string) (net.Conn, er
 		}
 		return uconn, nil
 	}
+}
+
+// chromeHTTP1Client wraps conn in a uTLS client with Chrome's fingerprint but
+// an ALPN list of only "http/1.1".  Chrome's default ALPN also offers "h2";
+// edges that select it (e.g. CloudFront for wss-primary.slack.com) answer the
+// gorilla HTTP/1.1 upgrade with HTTP/2 frames, which gorilla cannot parse.
+// Chrome itself offers only http/1.1 for WebSocket connections.
+func chromeHTTP1Client(conn net.Conn, config *utls.Config) (*utls.UConn, error) {
+	spec, err := utls.UTLSIdToSpec(utls.HelloChrome_Auto)
+	if err != nil {
+		return nil, fmt.Errorf("build Chrome TLS fingerprint: %w", err)
+	}
+	for _, ext := range spec.Extensions {
+		if alpn, ok := ext.(*utls.ALPNExtension); ok {
+			alpn.AlpnProtocols = []string{"http/1.1"}
+		}
+	}
+	uconn := utls.UClient(conn, config, utls.HelloCustom)
+	if err := uconn.ApplyPreset(&spec); err != nil {
+		return nil, fmt.Errorf("apply Chrome TLS fingerprint: %w", err)
+	}
+	return uconn, nil
 }

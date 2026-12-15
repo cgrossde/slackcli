@@ -61,6 +61,8 @@ headers.Set("Origin", "https://app.slack.com")
 conn, response, err := dialer.DialContext(ctx, gatewayURL, headers)
 ```
 
+The WebSocket handshake keeps the Chrome ClientHello but restricts ALPN to `http/1.1` (`chromeHTTP1Client`). Chrome's default ALPN also offers `h2`; CloudFront edges serving `wss-primary.slack.com` select it, and gorilla's HTTP/1.1 upgrade then fails with `malformed HTTP response "\x00\x00\x12\x04…"` (an HTTP/2 SETTINGS frame). Chrome itself offers only `http/1.1` for WebSocket connections.
+
 The `dbd` pair is omitted when the workspace has no detected DBSC session. Callers do not read cookies directly from Keychain; `slack.SessionProvider` supplies them before every initial connection and reconnect.
 
 If the handshake returns HTTP 403 and the session has a dbd cookie, the client asks the provider for forced DBSC renewal and retries once. A second HTTP 403 returns an error with the exact `auth reauth --workspace …` recovery command. Other handshake failures do not launch Chromium.
