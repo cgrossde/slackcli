@@ -45,6 +45,43 @@ Second, it prevents a runaway agent from causing damage at scale. Without a hard
 
 The intended pattern is a dedicated **agent notification channel** or a **test channel** added to the allowlist — a contained surface where automated output is expected and accepted by everyone in it.
 
+## Send key
+
+`send` and `react` allow one exception to the allowlist: a caller that presents the **send key** may reply and react in one existing conversation (channel, DM, or group DM, addressed by ID) per invocation. It exists for a local tool with its own UI where you write and approve each reply yourself, so the first reason above still holds: a person decides every message.
+
+### Threat model
+
+The send key protects against an over-eager agent in a normal session that decides to message someone. That agent has no key, so its `send` fails exactly as it would without this feature, with the same error text. It does not protect against an adversarial agent that recompiles slackcli, attacks the browser or its profile, or reads other applications' storage. The caller that holds the key is responsible for keeping it out of agent sessions: never put it in a long-lived process environment that agents inherit, in a file or database an agent can read, or in a log.
+
+### Setup
+
+```sh
+slackcli auth send-key            # create; prints the key once
+slackcli auth send-key --rotate   # replace; the old key stops working
+slackcli auth send-key --clear    # remove
+```
+
+Each change first asks for Touch ID or your login password ("slackcli wants to create a new Slack send key. Approve only if you started this yourself."). Cancel or failure leaves the stored key unchanged and exits non-zero. Creating or rotating refuses when stdout is not a terminal; run it yourself, never through an agent, because whatever the agent sees ends up in its transcript. See [`auth.md` → auth send-key](auth.md#auth-send-key).
+
+The key is stored in the binary-bound Keychain item (service `slackcli.bound`, account `__send_key__`) that only the signed slackcli release can read. Unsigned builds (`go install`, `go build`) refuse to create, read, or accept a send key.
+
+### Use
+
+Pass the key in the environment of the single `send` or `react` call, never as an argument:
+
+```sh
+SLACKCLI_SEND_KEY=<key> slackcli send --md DXXXXXXXXXX:1718197925.001234 < reply.md
+SLACKCLI_SEND_KEY=<key> slackcli react thumbsup DXXXXXXXXXX:1718197925.001234
+```
+
+Rules:
+
+- slackcli reads `SLACKCLI_SEND_KEY` once at startup and removes it from its environment, so the browser it may launch for session renewal never inherits it.
+- The key is compared in constant time against the stored key. A match lets `send` (including `--react`) and `react` (including `--remove`) write to the target conversation.
+- The target must be a conversation ID starting with `C`, `D`, or `G`. Channel names and user IDs are not unlocked, so the key cannot open a new DM.
+- `delete`, `forward`, and `snippet` ignore the key.
+- Without the variable, with a wrong key, or with no stored key, the allowlist applies exactly as before, with the same error. The Keychain is read only when the variable is set and the target is not already allowlisted. With `SLACKCLI_DEBUG=1`, a rejected key logs `send key not accepted` with the reason to stderr.
+
 ## Message Body
 
 Exactly one source is required. Sources are evaluated in this priority order:
@@ -157,8 +194,11 @@ Credentials must be saved beforehand via `slackcli auth login`. The command read
 
 ## Implementation
 
-- `cmd/send.go`: `Send(args, flags, stdin) (string, error)` — argument parsing, source/target resolution, orchestration
+- `cmd/send.go`: `Send(args, flags, stdin) (string, error)` — argument parsing, source/target resolution, orchestration; `flags.grant` applies the send key
+- `cmd/sendkey.go`: `AuthSendKey` (`auth send-key`), `sendKeyGrant` — send key verification and grant
+- `internal/keychain/sendkey.go`: `LoadSendKey`, `SaveSendKey`, `DeleteSendKey` — binary-bound store only
+- `internal/presence`: `Confirm(reason)` — LocalAuthentication approval
 - `internal/slack/send.go`: `(*Client).SendMessage(channelID, text, threadTs)` — calls `chat.postMessage`
 - `internal/slack/send.go`: `(*Client).AddReaction(channelID, ts, emoji)` — calls `reactions.add` after a successful send when `--react` is set
-- `internal/slack/whitelist.go`: `IsWriteAllowed(channelID)` — enforces the channel allowlist before any API call
+- `internal/slack/whitelist.go`: `IsWriteAllowed(channelID)` — enforces the channel allowlist before any API call; `(*Client).AllowConversation` in `send.go` adds the send key grant
 - `internal/slack/mrkdwn.go`: `MarkdownToMrkdwn(text)` — goldmark-based Markdown→mrkdwn conversion

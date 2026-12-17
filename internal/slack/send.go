@@ -1,5 +1,7 @@
 // Package slack — send.go implements write operations: post a message and add
-// a reaction. Both operations are gated by AllowedWriteChannels.
+// a reaction. All operations are gated by AllowedWriteChannels; SendMessage,
+// AddReaction and RemoveReaction also accept a conversation granted through
+// AllowConversation.
 package slack
 
 import (
@@ -9,12 +11,26 @@ import (
 	slackgo "github.com/slack-go/slack"
 )
 
+// AllowConversation lets SendMessage, AddReaction and RemoveReaction write to
+// channelID even though it is not in AllowedWriteChannels. Callers grant it
+// only after verifying the send key. DeleteMessage, ForwardMessage and
+// CreateSnippet ignore the grant.
+func (c *Client) AllowConversation(channelID string) {
+	c.grantedConversation = channelID
+}
+
+// conversationWritable reports whether send and react operations may write
+// to channelID.
+func (c *Client) conversationWritable(channelID string) bool {
+	return IsWriteAllowed(channelID) || (channelID != "" && channelID == c.grantedConversation)
+}
+
 // SendMessage posts text to channelID. If threadTs is non-empty the message
 // is posted as a reply in that thread. Returns (channel, timestamp, error).
 //
-// Returns an error if channelID is not in AllowedWriteChannels.
+// Returns an error if channelID is neither in AllowedWriteChannels nor granted.
 func (c *Client) SendMessage(channelID, text, threadTs string, noPreview bool) (string, string, error) {
-	if !IsWriteAllowed(channelID) {
+	if !c.conversationWritable(channelID) {
 		return "", "", fmt.Errorf("send: channel %q is not in the write allowlist", channelID)
 	}
 
@@ -38,9 +54,9 @@ func (c *Client) SendMessage(channelID, text, threadTs string, noPreview bool) (
 // AddReaction adds the named emoji reaction to the message at (channelID, ts).
 // emoji must be an emoji name without surrounding colons (e.g. "thumbsup").
 //
-// Returns an error if channelID is not in AllowedWriteChannels.
+// Returns an error if channelID is neither in AllowedWriteChannels nor granted.
 func (c *Client) AddReaction(channelID, ts, emoji string) error {
-	if !IsWriteAllowed(channelID) {
+	if !c.conversationWritable(channelID) {
 		return fmt.Errorf("react: channel %q is not in the write allowlist", channelID)
 	}
 
@@ -54,9 +70,9 @@ func (c *Client) AddReaction(channelID, ts, emoji string) error {
 // RemoveReaction removes the named emoji reaction from the message at (channelID, ts).
 // emoji must be an emoji name without surrounding colons (e.g. "thumbsup").
 //
-// Returns an error if channelID is not in AllowedWriteChannels.
+// Returns an error if channelID is neither in AllowedWriteChannels nor granted.
 func (c *Client) RemoveReaction(channelID, ts, emoji string) error {
-	if !IsWriteAllowed(channelID) {
+	if !c.conversationWritable(channelID) {
 		return fmt.Errorf("react: channel %q is not in the write allowlist", channelID)
 	}
 

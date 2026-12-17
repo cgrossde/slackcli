@@ -266,7 +266,7 @@ func TestAuthDefault_setAndGetRoundTrip(t *testing.T) {
 
 func TestNewAuthCmd_hasDefault(t *testing.T) {
 	stub := func(_ *cobra.Command, _ []string) error { return nil }
-	authCmd := NewAuthCmd(stub, stub)
+	authCmd := NewAuthCmd(stub, stub, false)
 	found := false
 	for _, sub := range authCmd.Commands() {
 		if sub.Name() == "default" {
@@ -315,7 +315,7 @@ func TestAuthWorkspaces_credentialsRequired(t *testing.T) {
 // registered on the auth command tree.
 func TestNewAuthCmd_hasWorkspaces(t *testing.T) {
 	stub := func(_ *cobra.Command, _ []string) error { return nil }
-	authCmd := NewAuthCmd(stub, stub)
+	authCmd := NewAuthCmd(stub, stub, false)
 	found := false
 	for _, sub := range authCmd.Commands() {
 		if sub.Name() == "workspaces" {

@@ -173,6 +173,8 @@ slackcli/
 │   ├── react_test.go
 │   ├── send.go                  post messages to whitelisted channels
 │   ├── send_test.go
+│   ├── sendkey.go               auth send-key; send key grant for send/react
+│   ├── sendkey_test.go
 │   ├── delete.go                delete the authenticated user's own messages
 │   ├── delete_test.go
 │   ├── activity.go              show the Slack Activity feed
@@ -205,7 +207,7 @@ slackcli/
 │   │   ├── users.go             users.info; in-memory cache with filesystem backing
 │   │   ├── users_search.go      Flannel edge API (edgeapi.slack.com) — user search
 │   │   ├── mrkdwn.go            Markdown → Slack mrkdwn conversion (goldmark AST)
-│   │   ├── send.go              SendMessage, AddReaction, RemoveReaction, DeleteMessage, ForwardMessage, BuildPermalink; write-allowlist gating
+│   │   ├── send.go              SendMessage, AddReaction, RemoveReaction, DeleteMessage, ForwardMessage, BuildPermalink; write-allowlist gating; AllowConversation (send key grant)
 │   │   ├── whitelist.go         AllowedWriteChannels map; IsWriteAllowed
 │   │   ├── activity.go          activity.feed API — GetActivityFeed; ActivityItem, ActivityFeedResult
 │   │   ├── websocket.go         WebSocket connection for live events; Event.Attachments; `(*Client).TeamID(ctx, ws)` — per-workspace team ID lookup via client.userBoot
@@ -214,11 +216,13 @@ slackcli/
 │   ├── keychain/
 │   │   ├── keychain.go          macOS Keychain: save/load/delete/list credentials
 │   │   ├── default.go           SetDefault, GetDefault, ResolveDefault
+│   │   ├── sendkey.go           LoadSendKey, SaveSendKey, DeleteSendKey (binary-bound store only)
 │   │   ├── store.go             secretStore seam, release detection, migratingStore (legacy → binary-bound)
 │   │   ├── store_cli.go         cliStore: /usr/bin/security (dev builds, migration source)
 │   │   ├── framework_darwin.go  frameworkStore + selfSatisfies via Security.framework (cgo)
 │   │   ├── framework_other.go   stub when cgo or darwin is absent
 │   │   └── selftest.go, selftest/  manual signing experiment (build tag keychainselftest only)
+│   ├── presence/                LocalAuthentication user-presence check (cgo; fails closed elsewhere)
 │   └── output/
 │       └── presenter.go         Layer 2: overflow, footer, stderr attachment
 └── ARCHITECTURE.md
@@ -312,7 +316,7 @@ Full field documentation is in each command's doc file. Quick reference:
 
 ## Write Allowlist
 
-`send`, `react`, `delete`, `forward`, and `snippet create` enforce a hard allowlist before any API call is made. The allowlist lives in `internal/slack/whitelist.go` (`AllowedWriteChannels map`) and is populated at init time from `internal/slack/allowlist.txt`, embedded into the binary at build time via `//go:embed`.
+`send`, `react`, `delete`, `forward`, and `snippet create` enforce a hard allowlist before any API call is made. The allowlist lives in `internal/slack/whitelist.go` (`AllowedWriteChannels map`) and is populated at init time from `internal/slack/allowlist.txt`, embedded into the binary at build time via `//go:embed`. The single exception is the send key (below), which only `send` and `react` honour.
 
 The file is gitignored — it never ships in the repository. An absent or empty `allowlist.txt` causes all write operations to be denied immediately; the binary is safe to distribute without it.
 
@@ -338,6 +342,12 @@ The intended pattern is a dedicated **agent notification channel** or a **test c
 - `internal/slack/whitelist.go` — `AllowedWriteChannels map[string]bool`, `IsWriteAllowed(channelID)`
 - `internal/slack/allowlist.txt` — gitignored; embed source; one channel ID per line; inline `# comments` stripped
 - `internal/slack/allowlist.txt.example` — template; copy to `allowlist.txt` and populate before building
+
+### Send key
+
+A caller that presents the send key in `SLACKCLI_SEND_KEY` may `send` and `react` in one existing conversation outside the allowlist per invocation. `main.go` reads the variable once and unsets it; `cmd/sendkey.go` (`sendKeyGrant`) loads the stored key only when a key is presented and the target is a conversation ID (`C`/`D`/`G`) not already allowlisted, compares in constant time, and then calls `(*Client).AllowConversation(channelID)`. Only `SendMessage`, `AddReaction`, and `RemoveReaction` consult the grant. A missing or wrong key leaves the allowlist check and its error text unchanged.
+
+The key lives only in the binary-bound Keychain item (`internal/keychain/sendkey.go`), never in the legacy `security` CLI store, so unsigned builds and tests cannot hold one. `auth send-key` requires LocalAuthentication approval (`internal/presence`) before creating, rotating, or clearing it. User guide and threat model: `docs/send.md` → Send key.
 
 ## Reference
 

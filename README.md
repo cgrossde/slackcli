@@ -24,7 +24,7 @@ brew install slackcli
 
 Homebrew installs the binary to `/opt/homebrew/bin` and wires up shell completions automatically. Run `brew upgrade slackcli` (or `brew upgrade`) to get new versions.
 
-**Note:** the Homebrew build ships with an empty write allowlist — `send`, `react`, `delete`, `forward`, and `snippet` will refuse to write until you build from source with your own allowlist (see below).
+**Note:** the Homebrew build ships with an empty write allowlist — `send`, `react`, `delete`, `forward`, and `snippet` will refuse to write until you build from source with your own allowlist (see below). The one exception, the [send key](#send-key), works only in signed builds such as this one.
 
 ### Go install
 
@@ -32,7 +32,7 @@ Homebrew installs the binary to `/opt/homebrew/bin` and wires up shell completio
 go install github.com/cgrossde/slackcli@latest
 ```
 
-Requires Go 1.21+. The binary lands in `$GOPATH/bin` (usually `~/.go/bin` or `~/go/bin`) — make sure that's on your `$PATH`. Same allowlist caveat as Homebrew.
+Requires Go 1.21+. The binary lands in `$GOPATH/bin` (usually `~/.go/bin` or `~/go/bin`) — make sure that's on your `$PATH`. Same allowlist caveat as Homebrew. Unsigned builds cannot use the send key.
 
 ### Build from source
 
@@ -73,6 +73,18 @@ First, replies and messages to colleagues should come from a human. An agent tha
 Second, it prevents a runaway agent from causing damage at scale. Without a hard gate, a misbehaving or prompt-injected agent could spam channels, impersonate you in DMs, or flood a thread before anyone notices. The allowlist is the simplest possible circuit breaker: if the target is not on the list, nothing happens.
 
 The intended pattern is a dedicated **agent notification channel** or a **test channel** added to the allowlist — a contained surface where automated output is expected and accepted by everyone in it.
+
+### Send key
+
+`send` and `react` allow one exception to the allowlist: a caller that presents the send key may reply and react in any existing conversation (channel, DM, or group DM, addressed by ID). It exists for a local tool with its own UI, where you write and approve each reply yourself, so the first reason above still holds: a person decides every message.
+
+- `slackcli auth send-key` creates the key. macOS asks for Touch ID or your login password first, then the key is printed once. Use `--rotate` to replace an existing key and `--clear` to remove it.
+- The key lives in a Keychain item only the signed slackcli binary can read. Unsigned builds (`go install`, `go build`) refuse to create or accept it.
+- Without the key, or with a wrong one, nothing changes: the allowlist applies exactly as before.
+- Even with the key, slackcli cannot open a new DM or resolve a channel name. `delete`, `forward`, and `snippet` ignore it.
+- Run `auth send-key` in your own terminal, never through an agent: whatever the agent sees ends up in its transcript.
+
+Setup, threat model, and limits: [`docs/send.md`](docs/send.md#send-key).
 
 ## First run
 
@@ -243,7 +255,7 @@ Narrow: slackcli search --channel <channel> --from <user> --after <date> --befor
 - [`docs/search.md`](docs/search.md) — query syntax, filters, pagination
 - [`docs/activity.md`](docs/activity.md) — activity feed, type aliases
 - [`docs/live.md`](docs/live.md) — real-time streaming, filters, `--mention`
-- [`docs/send.md`](docs/send.md) — posting, Markdown conversion
+- [`docs/send.md`](docs/send.md) — posting, Markdown conversion, send key
 - [`docs/react.md`](docs/react.md) — reactions
 - [`docs/delete.md`](docs/delete.md) — message deletion
 - [`ARCHITECTURE.md`](ARCHITECTURE.md) — two-layer design, JSON schemas

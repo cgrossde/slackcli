@@ -50,10 +50,12 @@ func (realKeychain) ResolveDefault() (string, error)           { return keychain
 // Playwright and OS signal handling that do not belong in this package.
 // They must write human-readable output to cmd.OutOrStdout() and return
 // a non-nil error on failure (the error message becomes the [stderr] field
-// in Layer 2).
+// in Layer 2). stdoutIsTerminal tells the hidden send-key subcommand whether
+// it may print a new key.
 func NewAuthCmd(
 	loginRunE func(*cobra.Command, []string) error,
 	reauthRunE func(*cobra.Command, []string) error,
+	stdoutIsTerminal bool,
 ) *cobra.Command {
 	authCmd := &cobra.Command{
 		Use:   "auth",
@@ -153,7 +155,7 @@ list. Useful after initial login to verify that grid metadata was captured.`,
 	}
 	workspacesCmd.Flags().String("workspace", "", "Workspace to use for the token (omit to use the default)")
 
-	authCmd.AddCommand(loginCmd, reauthCmd, statusCmd, logoutCmd, defaultCmd, workspacesCmd)
+	authCmd.AddCommand(loginCmd, reauthCmd, statusCmd, logoutCmd, defaultCmd, workspacesCmd, newSendKeyCmd(stdoutIsTerminal))
 	return authCmd
 }
 

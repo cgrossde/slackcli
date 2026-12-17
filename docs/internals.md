@@ -101,7 +101,7 @@ C0123456789  # #general
 C9876543210  # #team-alerts
 ```
 
-`(*Client).SendMessage`, `(*Client).AddReaction`, `(*Client).RemoveReaction`, `(*Client).DeleteMessage`, `(*Client).ForwardMessage`, and `(*Client).CreateSnippet` in `internal/slack/send.go` each call `IsWriteAllowed(channelID)` before touching the Slack API and return an error immediately if the channel is not listed. This enforcement is at the API client layer — no cmd-layer caller can bypass it.
+`(*Client).SendMessage`, `(*Client).AddReaction`, `(*Client).RemoveReaction`, `(*Client).DeleteMessage`, `(*Client).ForwardMessage`, and `(*Client).CreateSnippet` in `internal/slack/send.go` each check the allowlist before touching the Slack API and return an error immediately if the channel is not listed. This enforcement is at the API client layer. The one exception: after verifying the send key, `cmd/sendkey.go` calls `(*Client).AllowConversation(channelID)`, which `SendMessage`, `AddReaction`, and `RemoveReaction` (and only those) also accept. See `docs/send.md` → Send key.
 
 To permit writing to a new channel, add its ID to `internal/slack/allowlist.txt` and rebuild the binary. See `allowlist.txt.example` in the same directory for format details.
 

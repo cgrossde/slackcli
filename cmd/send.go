@@ -25,11 +25,14 @@ type SendFlags struct {
 	Markdown  bool
 	React     string // emoji name to react with after sending (empty = no reaction)
 	NoPreview bool
+
+	grant sendKeyGrant // send key presented by the caller; zero value = none
 }
 
-// NewSendCmd builds the "send" Cobra command.
-func NewSendCmd() *cobra.Command {
-	var flags SendFlags
+// NewSendCmd builds the "send" Cobra command. sendKey is the caller's
+// SLACKCLI_SEND_KEY value (empty when unset).
+func NewSendCmd(sendKey string) *cobra.Command {
+	flags := SendFlags{grant: newSendKeyGrant(sendKey)}
 
 	cmd := &cobra.Command{
 		Use:   "send [message | url | channelID:ts]",
@@ -128,6 +131,7 @@ func Send(args []string, flags SendFlags, stdin io.Reader) (string, error) {
 	}
 
 	client := newSessionClient(entry)
+	flags.grant.apply(client, channelID)
 
 	// Resolve channel name to ID if the caller passed a name (e.g. "general").
 	if !looksLikeChannelID(channelID) {

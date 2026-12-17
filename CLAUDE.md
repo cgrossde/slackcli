@@ -21,6 +21,7 @@ The intended caller is an LLM agent. Every design decision must serve that calle
 | `auth logout` | `--workspace` (required) | Remove Keychain entry |
 | `auth default` | `--workspace` (optional) | Get or set the default workspace |
 | `auth workspaces` | `--workspace` (optional) | List Enterprise Grid sibling workspaces; backfills grid metadata in Keychain |
+| `auth send-key` | `--rotate`, `--clear` | Hidden; manage the send key. See `docs/send.md` |
 | `read <url>` | `--json`, `--pretty`, `-w/--workspace`, `-o/--output` | Print a Slack message or full thread, or download a file attachment |
 | `search <query>` | `-c/--channel`, `-f/--from`, `--after`, `--before` (YYYY-MM-DD, Nd/Nw/Nm/Ny, named days: today/yesterday/monday–sunday), `-n/--count`, `-p/--page`, `--sort`, `--asc`, `--in-dm`, `--in-channel`, `--with`, `--json`, `-w/--workspace` | Search Slack messages (default), channels (`--channels`), or users (`--users`) |
 | `live` | `-w/--workspace` (optional), `-c/--channel`, `-f/--from`, `-t/--type`, `--json`, `--mention` | Stream real-time events from the WebSocket gateway |

@@ -23,12 +23,13 @@ const chromeUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/53
 
 // Client calls the Slack Web API using browser session credentials.
 type Client struct {
-	api        *slackgo.Client
-	token      string          // xoxc token, retained for edge API calls
-	cookie     string          // d cookie value, retained for static WebSocket dial
-	dbdCookie  string          // optional DBSC-bound cookie, retained for static WebSocket dial
-	httpClient *http.Client    // shared transport used for both slack-go and edge API
-	session    SessionProvider // optional automatic DBSC renewal source
+	api                 *slackgo.Client
+	token               string          // xoxc token, retained for edge API calls
+	cookie              string          // d cookie value, retained for static WebSocket dial
+	dbdCookie           string          // optional DBSC-bound cookie, retained for static WebSocket dial
+	httpClient          *http.Client    // shared transport used for both slack-go and edge API
+	session             SessionProvider // optional automatic DBSC renewal source
+	grantedConversation string          // set by AllowConversation after send key verification
 }
 
 // NewClient creates a client for the given xoxc token, d cookie value, and

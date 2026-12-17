@@ -174,6 +174,28 @@ Grid workspaces for myorg.slack.com (4 total):
 
 This command is also run automatically at login time on Enterprise Grid accounts; `auth workspaces` is useful for backfilling metadata after upgrading from an older credential.
 
+## auth send-key
+
+Create, rotate, or clear the send key that lets a trusted local tool reply and react outside the write allowlist. The command is hidden from `--help`. Usage, rules, and threat model: [`send.md` → Send key](send.md#send-key).
+
+Usage:
+
+```
+slackcli auth send-key [--rotate | --clear]
+```
+
+Flags:
+
+- `--rotate` — Replace an existing key. Without it, creating refuses when a key exists.
+- `--clear` — Remove the key. Prints `No send key stored.` and exits 0 when none exists.
+
+Process:
+
+- Refuses on builds that cannot keep a binary-bound Keychain item (anything but the signed release), before asking for approval.
+- Create and rotate refuse when stdout is not a terminal.
+- Asks for Touch ID or the login password through LocalAuthentication (`LAPolicyDeviceOwnerAuthentication`). Cancel or failure exits non-zero and leaves the key unchanged.
+- Create and rotate generate 32 random bytes (`crypto/rand`), store them base64url-encoded under account `__send_key__` in service `slackcli.bound`, and print the key once on the first output line.
+
 ## Implementation notes
 
 The auth command is implemented across several files:
@@ -185,6 +207,7 @@ The auth command is implemented across several files:
 - `internal/session/session.go` coordinates proactive and HTTP-403-triggered dbd renewal, Keychain updates, Enterprise-wide cookie propagation, and the cross-process renewal lock. Auth inspection and setup remain passive.
 - `internal/slack/session_transport.go` injects current cookies, sends cookies only to Slack hosts, retries one DBSC Web API HTTP 403 after renewal, and preserves request bodies for write retries.
 - `internal/keychain/default.go` provides default workspace management: `SetDefault`, `GetDefault`, `DeleteDefault`, `ResolveDefault`. The default is stored as a Keychain item with service=`slackcli.bound` (signed release) or `slackcli` (dev builds), account=`__default__`, and value=workspace domain string. `DeleteDefault()` is a no-op when no default is stored.
+- `cmd/sendkey.go` implements `auth send-key` (`AuthSendKey`) and the send key grant; `internal/keychain/sendkey.go` stores the key in the binary-bound store only; `internal/presence` wraps LocalAuthentication.
 - `internal/slack/grid.go` implements `(*Client).GridWorkspaces(ctx, workspace)` which calls `client.userBoot` and returns `[]GridWorkspace{ID, Domain}`.
 
 Workspace names and URLs are normalised to bare domains via the `CanonicalDomain` function.

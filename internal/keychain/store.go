@@ -53,10 +53,17 @@ var secrets = sync.OnceValue(func() secretStore {
 // and tests never create bound items.
 func selectStore(bound, legacy string) secretStore {
 	cli := cliStore{service: legacy}
-	if !frameworkAvailable || teamID == "" || testing.Testing() || !selfSatisfies(releaseRequirement()) {
+	if !bindingAvailable() {
 		return cli
 	}
 	return migratingStore{bound: frameworkStore{service: bound}, legacy: cli}
+}
+
+// bindingAvailable reports whether this process is the Developer-ID-signed
+// release binary and may create items bound to its code identity. It is
+// always false in test binaries.
+func bindingAvailable() bool {
+	return frameworkAvailable && teamID != "" && !testing.Testing() && selfSatisfies(releaseRequirement())
 }
 
 // migratingStore reads and writes the bound store, and moves an account's

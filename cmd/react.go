@@ -20,11 +20,14 @@ type ReactFlags struct {
 	Channel   string
 	Ts        string
 	Remove    bool
+
+	grant sendKeyGrant // send key presented by the caller; zero value = none
 }
 
-// NewReactCmd builds the "react" Cobra command.
-func NewReactCmd() *cobra.Command {
-	var flags ReactFlags
+// NewReactCmd builds the "react" Cobra command. sendKey is the caller's
+// SLACKCLI_SEND_KEY value (empty when unset).
+func NewReactCmd(sendKey string) *cobra.Command {
+	flags := ReactFlags{grant: newSendKeyGrant(sendKey)}
 
 	cmd := &cobra.Command{
 		Use:   "react <emoji> [url | channelID:ts]",
@@ -97,6 +100,7 @@ func React(args []string, flags ReactFlags) (string, error) {
 	}
 
 	client := newSessionClient(entry)
+	flags.grant.apply(client, channelID)
 
 	// Resolve channel name to ID if the caller passed a name (e.g. "general").
 	if !looksLikeChannelID(channelID) {

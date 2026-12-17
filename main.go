@@ -53,8 +53,14 @@ func run(args []string, stdout, stderr io.Writer) error {
 		Level: logLevel,
 	})))
 
+	// The send key is read exactly once and removed from the environment so
+	// no child process (browser, security CLI, open) inherits it. Only send
+	// and react receive it.
+	sendKey := os.Getenv("SLACKCLI_SEND_KEY")
+	_ = os.Unsetenv("SLACKCLI_SEND_KEY")
+
 	start := time.Now()
-	root := buildRoot(stdout, stderr)
+	root := buildRoot(stdout, stderr, sendKey)
 	root.SetArgs(args)
 	err := root.Execute()
 	if err == nil {
@@ -87,7 +93,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 
 // buildRoot constructs the full Cobra command tree and returns the root command.
 // stdout/stderr are the injected writers so every command's output is testable.
-func buildRoot(stdout, stderr io.Writer) *cobra.Command {
+// sendKey is the caller's SLACKCLI_SEND_KEY value, passed only to send and react.
+func buildRoot(stdout, stderr io.Writer, sendKey string) *cobra.Command {
 	root := &cobra.Command{
 		Use:           "slackcli",
 		Short:         "Interact with Slack using browser-extracted credentials",
@@ -120,6 +127,7 @@ func buildRoot(stdout, stderr io.Writer) *cobra.Command {
 	authCmd := cmd.NewAuthCmd(
 		makeLoginRunE(stdout, stderr),
 		makeLoginRunE(stdout, stderr),
+		isTerminal(stdout),
 	)
 
 	// Wrap non-browser subcommands with the Layer 2 presenter.
@@ -154,12 +162,12 @@ func buildRoot(stdout, stderr io.Writer) *cobra.Command {
 	historyCmd.GroupID = "main"
 	root.AddCommand(historyCmd)
 
-	sendCmd := cmd.NewSendCmd()
+	sendCmd := cmd.NewSendCmd(sendKey)
 	WrapWithPresenter(sendCmd, stdout, stderr)
 	sendCmd.GroupID = "main"
 	root.AddCommand(sendCmd)
 
-	reactCmd := cmd.NewReactCmd()
+	reactCmd := cmd.NewReactCmd(sendKey)
 	WrapWithPresenter(reactCmd, stdout, stderr)
 	reactCmd.GroupID = "main"
 	root.AddCommand(reactCmd)
@@ -792,4 +800,14 @@ func makeLiveRunE(stdout, stderr io.Writer) func(*cobra.Command, []string) error
 		})
 		return cmd.ErrAlreadyPresented
 	}
+}
+
+// isTerminal reports whether w is a character device such as a terminal.
+func isTerminal(w io.Writer) bool {
+	f, ok := w.(*os.File)
+	if !ok {
+		return false
+	}
+	info, err := f.Stat()
+	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }

@@ -59,7 +59,7 @@ Both `--channel` and `--ts` must be provided together. If a positional arg is al
 
 ## Channel allowlist
 
-Only channels in the write allowlist (configured in `internal/slack/allowlist.txt` at build time) are accepted. Targeting any other channel fails immediately before making any API call.
+Only channels in the write allowlist (configured in `internal/slack/allowlist.txt` at build time) are accepted. Targeting any other channel fails immediately before making any API call. The one exception is a caller presenting the send key; see [`send.md` → Send key](send.md#send-key).
 
 ## Output
 
@@ -107,6 +107,6 @@ Credentials for the workspace must be saved beforehand via `slackcli auth login`
 
 ## Implementation
 
-- `cmd/react.go`: `React(args, flags)` — Layer 1 handler; `parseReactTarget` resolves channel ID and timestamp from positional arg or flags
+- `cmd/react.go`: `React(args, flags)` — Layer 1 handler; `parseReactTarget` resolves channel ID and timestamp from positional arg or flags; `flags.grant` applies the send key (`cmd/sendkey.go`)
 - `internal/slack/send.go`: `(*Client).AddReaction(channelID, ts, emoji)`, `(*Client).RemoveReaction(channelID, ts, emoji)` — Slack `reactions.add` / `reactions.remove` API calls
 - `internal/slack/whitelist.go`: `IsWriteAllowed(channelID)` — enforces channel allowlist before any write
