@@ -126,6 +126,7 @@ Emits one JSON object per message, using the same schema as `read --json`:
 {"user_id":"U123","username":"alice","display_name":"Alice","ts":"1718197925.001234","thread_ts":"","text":"Hey team","is_root":false,"reply_count":0,"channel_id":"C0B3Z1KT80K","channel_type":"channel"}
 ```
  When a message has attachments (forwarded DM previews, link unfurls), an `"attachments"` array is included. Each attachment object contains any of: `author_name`, `author_link`, `title`, `title_link`, `pretext`, `text`, `from_url`, `service_name`, `image_url`, `thumb_url`, `footer` (all omitted when empty).
+ `image_72` is the sender's 72×72 avatar URL from the user cache; omitted when the sender cannot be resolved. It is not refreshed when the user changes their picture.
 
 When more messages exist, a pagination trailer is appended as the final line:
 

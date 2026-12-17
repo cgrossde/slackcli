@@ -650,6 +650,7 @@ type readMessageJSON struct {
 	UserID      string           `json:"user_id"`
 	Username    string           `json:"username"`
 	DisplayName string           `json:"display_name"`
+	Image72     string           `json:"image_72,omitempty"` // sender avatar URL
 	Ts          string           `json:"ts"`
 	ThreadTs    string           `json:"thread_ts"`
 	Text        string           `json:"text"`
@@ -710,10 +711,12 @@ func ReadMessageJSON(ref, workspace, threadTs string) (string, error) {
 
 	for i, m := range messages {
 		displayName := ""
+		image72 := ""
 		username := m.Username
 		if cache != nil && m.User != "" {
 			if u, cErr := cache.GetUser(m.User); cErr == nil {
 				displayName = u.ShortLabel()
+				image72 = u.Image72
 				if username == "" {
 					username = u.Name
 				}
@@ -759,6 +762,7 @@ func ReadMessageJSON(ref, workspace, threadTs string) (string, error) {
 			UserID:      m.User,
 			Username:    username,
 			DisplayName: displayName,
+			Image72:     image72,
 			Ts:          m.Ts,
 			ThreadTs:    m.ThreadTs,
 			Text:        m.Text,

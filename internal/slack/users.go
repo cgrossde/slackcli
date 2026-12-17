@@ -24,6 +24,9 @@ type CachedUser struct {
 	Name        string `json:"name"`         // Slack handle / employee ID, e.g. "u123456"
 	DisplayName string `json:"display_name"` // human name shown in the UI, e.g. "Alice Johnson"
 	Email       string `json:"email"`        // profile email, e.g. "alice.johnson@example.com"
+	// Image72 is the 72×72 avatar URL from users.info. Slack serves a new URL
+	// when the picture changes; cached URLs keep showing the old picture.
+	Image72 string `json:"image_72,omitempty"`
 }
 
 // Label returns "DisplayName (Name)" when DisplayName is set, else falls back
@@ -83,13 +86,19 @@ func NewUserCache(workspace string, client *Client) (*UserCache, error) {
 }
 
 // GetUser returns display info for id. On a cache miss it fetches users.info,
-// stores the result, and flushes the cache file.
+// stores the result, and flushes the cache file. Entries cached before avatars
+// were stored (empty Image72) are fetched again once; if that fetch fails the
+// cached entry is returned unchanged.
 func (uc *UserCache) GetUser(id string) (CachedUser, error) {
-	if u, ok := uc.users[id]; ok {
-		return u, nil
+	cached, ok := uc.users[id]
+	if ok && cached.Image72 != "" {
+		return cached, nil
 	}
 	u, err := uc.fetch(id)
 	if err != nil {
+		if ok {
+			return cached, nil
+		}
 		return CachedUser{ID: id}, err
 	}
 	uc.users[id] = u
@@ -202,6 +211,7 @@ func fromSlackUser(u *slackgo.User) CachedUser {
 		Name:        u.Name,
 		DisplayName: dn,
 		Email:       u.Profile.Email,
+		Image72:     u.Profile.Image72,
 	}
 }
 

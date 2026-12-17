@@ -302,10 +302,10 @@ Full field documentation is in each command's doc file. Quick reference:
 | `search --json` | `channel_id`, `channel_name`, `channel_type`, `user_id`, `username`, `display_name`, `ts`, `thread_ts?`, `text`, `permalink?`, `dm_peer_id?`, `participant_ids?` | `_pagination` when more pages exist |
 | `search --channels --json` | `id`, `name`, `topic?`, `purpose?`, `member_count`, `is_archived` | none |
 | `search --users --json` | `id`, `name`, `display_name`, `email`, `source` | none |
-| `read --json` | `user_id`, `username`, `display_name`, `ts`, `thread_ts`, `text`, `is_root`, `reply_count?`, `channel_id`, `channel_type`, `files?`, `reactions?`, `attachments?` | none |
-| `live --json` | `type`, `subtype`, `channel_id`, `channel_name`, `user_id`, `username`, `display_name`, `ts`, `thread_ts`, `text`, `reaction?`, `item_ts?`, `attachments?` | none |
+| `read --json` | `user_id`, `username`, `display_name`, `image_72?`, `ts`, `thread_ts`, `text`, `is_root`, `reply_count?`, `channel_id`, `channel_type`, `files?`, `reactions?`, `attachments?` | none |
+| `live --json` | `type`, `subtype`, `channel_id`, `channel_name`, `user_id`, `username`, `display_name`, `image_72?`, `ts`, `thread_ts`, `text`, `reaction?`, `item_ts?`, `attachments?` | none |
 | `activity --json` | `type`, `feed_ts`, `is_unread`, `channel_id`, `channel_name`, `ts`, `thread_ts?`, `read_ref`, `user_id`, `username`, `display_name`, `text`, `reaction?`, `reactor_id?`, `reactor_name?` | `_pagination` when more items exist |
-| `history --json` | `user_id`, `username`, `display_name`, `ts`, `thread_ts`, `text`, `is_root`, `reply_count?`, `channel_id`, `channel_type`, `files?`, `reactions?`, `attachments?` | `_pagination` (`next_cursor`) when more messages exist |
+| `history --json` | `user_id`, `username`, `display_name`, `image_72?`, `ts`, `thread_ts`, `text`, `is_root`, `reply_count?`, `channel_id`, `channel_type`, `files?`, `reactions?`, `attachments?` | `_pagination` (`next_cursor`) when more messages exist |
 | `chats --json` | `id`, `type`, `name`, `raw_name?`, `peer_id?`, `member_ids?`, `latest_ts?`, `is_starred?`, `has_unreads?`, `mention_count?` | `_pagination` (`next_cursor`) when more items exist |
 
 ---

@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	slackgo "github.com/slack-go/slack"
 )
 
 // redirectTransport rewrites every request to the given base URL, preserving
@@ -48,6 +50,48 @@ func TestGetUserByHandle_cacheHit(t *testing.T) {
 	}
 	if apiCalled {
 		t.Error("API should not be called on a cache hit")
+	}
+}
+
+// An entry cached before avatars were stored is fetched again once; later
+// calls are served from the cache. A failed backfill keeps the cached entry.
+func TestGetUser_backfillsMissingAvatar(t *testing.T) {
+	calls := 0
+	fail := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if fail {
+			http.Error(w, "down", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"ok":true,"user":{"id":"W1","name":"alice","profile":{"display_name":"Alice","image_72":"https://avatars.example/alice_72.png"}}}`))
+	}))
+	defer srv.Close()
+
+	cache := NewUserCacheFromMap("test.slack.com", map[string]CachedUser{
+		"W1": {ID: "W1", Name: "alice", DisplayName: "Alice"},
+		"W2": {ID: "W2", Name: "bob", DisplayName: "Bob"},
+	})
+	cache.client = NewClient("xoxc-test", "xoxd-test", "", slackgo.OptionAPIURL(srv.URL+"/"))
+
+	for range 2 {
+		u, err := cache.GetUser("W1")
+		if err != nil {
+			t.Fatalf("GetUser: %v", err)
+		}
+		if u.Image72 != "https://avatars.example/alice_72.png" {
+			t.Fatalf("Image72 = %q, want backfilled URL", u.Image72)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("users.info calls = %d, want 1", calls)
+	}
+
+	fail = true
+	u, err := cache.GetUser("W2")
+	if err != nil || u.DisplayName != "Bob" {
+		t.Fatalf("GetUser after failed backfill = %+v, %v; want cached entry, no error", u, err)
 	}
 }
 

@@ -409,7 +409,7 @@ Two sources are queried in order:
 
 An instant, offline scan. The cache contains users encountered in messages and threads fetched by previous `read` and `search` commands. Results are sorted by display name. These users appear first because they are people you interact with regularly.
 
-The cache has no TTL — entries are written once when a user ID is first encountered and are never evicted. Email addresses are populated when a `users.info` call is made; existing entries may have `email: ""` until then.
+The cache has no TTL — entries are written once when a user ID is first encountered and are never evicted. Email addresses are populated when a `users.info` call is made; existing entries may have `email: ""` until then. Entries also store the 72×72 avatar URL (`image_72`); entries cached before avatars were stored are fetched once more on their next lookup. Avatar URLs are not refreshed when a user changes their picture.
 
 **2. Flannel edge API** (`edgeapi.slack.com/cache/<enterpriseID>/users/search`)
 

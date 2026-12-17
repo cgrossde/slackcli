@@ -223,6 +223,7 @@ Each message in the thread is emitted as one JSON object per line. No presenter 
 | `user_id` | string | Author's Slack user ID |
 | `username` | string | Slack handle or bot name |
 | `display_name` | string | Human name from cache (empty if not cached) |
+| `image_72` | string | Sender's 72×72 avatar URL from the user cache; omitted when not resolvable. Not refreshed when the user changes their picture |
 | `ts` | string | Message timestamp (e.g. `"1718200320.123456"`) |
 | `thread_ts` | string | Thread root timestamp (same as `ts` for root message) |
 | `text` | string | Full message text |

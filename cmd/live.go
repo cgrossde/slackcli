@@ -220,6 +220,7 @@ type liveEventJSON struct {
 	UserID      string           `json:"user_id"`
 	Username    string           `json:"username"`
 	DisplayName string           `json:"display_name"`
+	Image72     string           `json:"image_72,omitempty"` // sender avatar URL
 	Ts          string           `json:"ts"`
 	ThreadTs    string           `json:"thread_ts"`
 	Text        string           `json:"text"`
@@ -238,10 +239,12 @@ func FormatEventJSON(e slack.Event, cache *slack.UserCache, chanNames map[string
 	}
 	username := ""
 	displayName := ""
+	image72 := ""
 	if cache != nil && e.User != "" {
 		if u, err := cache.GetUser(e.User); err == nil {
 			username = u.Name
 			displayName = u.Label()
+			image72 = u.Image72
 		}
 	}
 	atts := make([]attachmentJSON, 0, len(e.Attachments))
@@ -268,6 +271,7 @@ func FormatEventJSON(e slack.Event, cache *slack.UserCache, chanNames map[string
 		UserID:      e.User,
 		Username:    username,
 		DisplayName: displayName,
+		Image72:     image72,
 		Ts:          e.Ts,
 		ThreadTs:    e.ThreadTs,
 		Text:        e.Text,

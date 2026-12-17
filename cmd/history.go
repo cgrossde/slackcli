@@ -194,10 +194,12 @@ func HistoryJSON(args []string, flags HistoryFlags) (string, error) {
 	var sb strings.Builder
 	for _, m := range result.Messages {
 		displayName := ""
+		image72 := ""
 		username := m.Username
 		if cache != nil && m.User != "" {
 			if u, cErr := cache.GetUser(m.User); cErr == nil {
 				displayName = u.ShortLabel()
+				image72 = u.Image72
 				if username == "" {
 					username = u.Name
 				}
@@ -243,6 +245,7 @@ func HistoryJSON(args []string, flags HistoryFlags) (string, error) {
 			UserID:      m.User,
 			Username:    username,
 			DisplayName: displayName,
+			Image72:     image72,
 			Ts:          m.Ts,
 			ThreadTs:    m.ThreadTs,
 			Text:        m.Text,
