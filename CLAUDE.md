@@ -36,8 +36,9 @@ The intended caller is an LLM agent. Every design decision must serve that calle
 | `snippet delete <file_id>` | `-w/--workspace` | Delete a snippet by file ID. Slack enforces ownership. |
 | `snippet types` | — | List supported `--type` values for snippet create. |
 | `chats` | `-t/--type`, `-n/--count`, `--cursor`, `--json`, `-w/--workspace` | List recent DMs, MPDMs, and channels sorted by last activity. Types: `all` (default), `dm`, `mpdm`, `channel`, `all-with-channels`, `unread`. |
+| `emoji` | `--json`, `-w/--workspace` | List the workspace's custom emoji (`emoji.list`): name → image URL, or alias target for aliases. Read-only. |
 | `open <target>` | `--print`, `-w/--workspace` | Open a Slack channel, DM, message, thread, or file in the macOS Slack desktop app via the `slack://` URL scheme. Targets: message permalink, channel permalink, `channelID:ts[:replyTs]`, bare channel/DM/MPDM ID, `#channel-name`, `@user`, file permalink. `--print` emits the URL instead of launching it. |
-Full usage details: `docs/auth.md`, `docs/read.md`, `docs/search.md`, `docs/live.md`, `docs/activity.md`, `docs/history.md`, `docs/send.md`, `docs/react.md`, `docs/delete.md`, `docs/forward.md`, `docs/snippet.md`, `docs/chats.md`, `docs/open.md`.
+Full usage details: `docs/auth.md`, `docs/read.md`, `docs/search.md`, `docs/live.md`, `docs/activity.md`, `docs/history.md`, `docs/send.md`, `docs/react.md`, `docs/delete.md`, `docs/forward.md`, `docs/snippet.md`, `docs/chats.md`, `docs/emoji.md`, `docs/open.md`.
 
 ---
 
@@ -64,7 +65,7 @@ Output exceeding ~200 lines or ~50KB is truncated; the full content is written t
 
 ### JSON mode (`--json`)
 
-`read`, `search`, `live`, `activity`, and `history` support `--json`. When set:
+`read`, `search`, `live`, `activity`, `history`, `chats`, and `emoji` support `--json`. When set:
 
 - Output is **NDJSON** — one JSON object per line, no envelope, no top-level array.
 - **The presenter footer is suppressed entirely.** No `[exit:N | Xms]` line, no overflow file, no stderr attachment block.
@@ -155,4 +156,5 @@ Rules:
 - `docs/history.md` — history command
 - `docs/snippet.md` — snippet command
 - `docs/chats.md` — chats command
+- `docs/emoji.md` — emoji command
 - `docs/open.md` — open command

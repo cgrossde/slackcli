@@ -153,6 +153,8 @@ slackcli/
 │   ├── auth_test.go
 │   ├── chats.go                 list recent DMs, MPDMs, channels
 │   ├── chats_test.go
+│   ├── emoji.go                 list custom emoji (emoji.list)
+│   ├── emoji_test.go
 │   ├── iterm2.go                iTerm2 inline image protocol, terminal size detection
 │   ├── iterm2_test.go
 │   ├── live.go                  stream real-time WebSocket events
@@ -203,6 +205,7 @@ slackcli/
 │   │   ├── grid.go              GridWorkspaces (client.userBoot enumeration)
 │   │   ├── search.go            search.messages
 │   │   ├── channels_search.go   search.modules.channels (channel search + name resolution)
+│   │   ├── emoji.go             emoji.list (custom emoji name → URL or alias)
 │   │   ├── url.go               ParseMessageRef, ParseFileRef, IsFileURL; ParseChannelURL, IsChannelURL, ChannelRef
 │   │   ├── users.go             users.info; in-memory cache with filesystem backing
 │   │   ├── users_search.go      Flannel edge API (edgeapi.slack.com) — user search
@@ -311,6 +314,7 @@ Full field documentation is in each command's doc file. Quick reference:
 | `activity --json` | `type`, `feed_ts`, `is_unread`, `channel_id`, `channel_name`, `ts`, `thread_ts?`, `read_ref`, `user_id`, `username`, `display_name`, `text`, `reaction?`, `reactor_id?`, `reactor_name?` | `_pagination` when more items exist |
 | `history --json` | `user_id`, `username`, `display_name`, `image_72?`, `ts`, `thread_ts`, `text`, `is_root`, `reply_count?`, `channel_id`, `channel_type`, `files?`, `reactions?`, `attachments?` | `_pagination` (`next_cursor`) when more messages exist |
 | `chats --json` | `id`, `type`, `name`, `raw_name?`, `peer_id?`, `member_ids?`, `latest_ts?`, `is_starred?`, `has_unreads?`, `mention_count?` | `_pagination` (`next_cursor`) when more items exist |
+| `emoji --json` | `name`, `url?`, `alias_for?` (exactly one of the two) | none |
 
 ---
 

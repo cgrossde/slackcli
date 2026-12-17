@@ -203,6 +203,11 @@ func buildRoot(stdout, stderr io.Writer, sendKey string) *cobra.Command {
 	chatsCmd.GroupID = "main"
 	root.AddCommand(chatsCmd)
 
+	emojiCmd := cmd.NewEmojiCmd()
+	WrapWithPresenter(emojiCmd, stdout, stderr)
+	emojiCmd.GroupID = "main"
+	root.AddCommand(emojiCmd)
+
 	openCmd := cmd.NewOpenCmd()
 	WrapWithPresenter(openCmd, stdout, stderr)
 	openCmd.GroupID = "main"

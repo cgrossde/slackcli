@@ -71,6 +71,12 @@ slackcli activity --type thread         # thread replies only
 ```
 Each item carries a `→ slackcli read ...` hint. Pagination cursor is in the footer.
 
+### Custom emoji
+```sh
+slackcli emoji --json                    # {"name":…,"url":…} or {"name":…,"alias_for":…} per line
+```
+Use it to turn `:custom_name:` or a custom reaction name into an image URL.
+
 ### Search
 ```sh
 slackcli search "deployment" --channel ops --after 7d
