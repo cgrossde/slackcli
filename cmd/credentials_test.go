@@ -82,6 +82,26 @@ func TestResolveGridSiblingUsesOrganizationCredentials(t *testing.T) {
 	}
 }
 
+// Both the org host and a member workspace list the sibling; only the default
+// holds a token Slack accepts, so it must win regardless of Keychain order.
+func TestResolveGridSiblingPrefersDefaultOwner(t *testing.T) {
+	sibling := "sap-ml.slack.com"
+	f := &fakeResolver{
+		entries: map[string]keychain.Entry{
+			org:                     {Workspace: org, Token: "xoxc-dead", GridWorkspaces: []string{sibling}},
+			"concur-blue.slack.com": {Workspace: "concur-blue.slack.com", Token: "xoxc-live", GridWorkspaces: []string{sibling}},
+		},
+		def: "concur-blue.slack.com",
+	}
+	ws, entry, err := f.resolver().resolve(sibling)
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	if ws != sibling || entry.Token != "xoxc-live" {
+		t.Fatalf("resolve = %q, %q; want %q with the default workspace's token", ws, entry.Token, sibling)
+	}
+}
+
 func TestResolveRefreshesOutdatedGridList(t *testing.T) {
 	f := &fakeResolver{
 		entries: map[string]keychain.Entry{org: {Workspace: org, Token: "xoxc-org"}}, // saved before grid lists existed

@@ -308,6 +308,59 @@ func validateAndSaveBrowserCredentials(
 	return entry, "", nil
 }
 
+// loginStore is the Keychain surface retireSameOrganization needs; tests
+// substitute an in-memory fake.
+type loginStore interface {
+	List() ([]keychain.Entry, []string, error)
+	Delete(string) error
+	GetDefault() (string, error)
+	SetDefault(string) error
+}
+
+type keychainLoginStore struct{}
+
+func (keychainLoginStore) List() ([]keychain.Entry, []string, error) { return keychain.List() }
+func (keychainLoginStore) Delete(ws string) error                    { return keychain.Delete(ws) }
+func (keychainLoginStore) GetDefault() (string, error)               { return keychain.GetDefault() }
+func (keychainLoginStore) SetDefault(ws string) error                { return keychain.SetDefault(ws) }
+
+// retireSameOrganization removes every other saved entry of saved's Enterprise
+// organization. One browser session covers the whole organization, so a fresh
+// login supersedes them; keeping them leaves tokens Slack may already reject,
+// and the resolver could pick one for a sibling workspace. A removed default
+// moves to saved. Failures are reported in the returned notice, never fatal:
+// the new credentials are already saved.
+func retireSameOrganization(saved keychain.Entry, store loginStore) string {
+	if saved.EnterpriseID == "" {
+		return ""
+	}
+	entries, _, err := store.List()
+	if err != nil {
+		return fmt.Sprintf("Warning: could not check for older credentials of the same organization: %v", err)
+	}
+	def, _ := store.GetDefault()
+	var notices []string
+	for _, entry := range entries {
+		if entry.Workspace == saved.Workspace || entry.EnterpriseID != saved.EnterpriseID {
+			continue
+		}
+		if err := store.Delete(entry.Workspace); err != nil {
+			notices = append(notices, fmt.Sprintf(
+				"Warning: could not remove superseded credentials for %q: %v\nRun: slackcli auth logout --workspace %s",
+				entry.Workspace, err, entry.Workspace,
+			))
+			continue
+		}
+		notices = append(notices, fmt.Sprintf("Removed superseded credentials for %q (same Enterprise organization).", entry.Workspace))
+		if entry.Workspace == def {
+			if err := store.SetDefault(saved.Workspace); err != nil {
+				notices = append(notices, fmt.Sprintf("Warning: could not make %q the default workspace: %v", saved.Workspace, err))
+			}
+		}
+	}
+	return strings.Join(notices, "\n")
+}
+
 func makeLoginRunE(stdout, stderr io.Writer) func(*cobra.Command, []string) error {
 	return func(c *cobra.Command, _ []string) error {
 		workspace, _ := c.Flags().GetString("workspace")
@@ -338,7 +391,7 @@ func makeLoginRunE(stdout, stderr io.Writer) func(*cobra.Command, []string) erro
 		}
 
 		slackClient := slack.NewClient(creds.Token, creds.Cookie, creds.DBDCookie.Value)
-		_, warning, saveErr := validateAndSaveBrowserCredentials(ctx, creds, slackClient, keychain.Save)
+		saved, warning, saveErr := validateAndSaveBrowserCredentials(ctx, creds, slackClient, keychain.Save)
 		if saveErr != nil {
 			output.Print(stdout, stderr, output.Result{
 				Stderr:   saveErr.Error(),
@@ -349,8 +402,10 @@ func makeLoginRunE(stdout, stderr io.Writer) func(*cobra.Command, []string) erro
 		}
 
 		msg := fmt.Sprintf("Credentials saved to Keychain for workspace %q\n", creds.Workspace)
-		if warning != "" {
-			msg += warning + "\n"
+		for _, notice := range []string{warning, retireSameOrganization(saved, keychainLoginStore{})} {
+			if notice != "" {
+				msg += notice + "\n"
+			}
 		}
 		fmt.Fprint(stdout, output.Format(output.Result{
 			Stdout:  msg,
@@ -370,13 +425,15 @@ func makeSetupLoginFunc(stdout io.Writer) cmd.LoginFunc {
 			return err
 		}
 		slackClient := slack.NewClient(creds.Token, creds.Cookie, creds.DBDCookie.Value)
-		_, warning, saveErr := validateAndSaveBrowserCredentials(ctx, creds, slackClient, keychain.Save)
+		saved, warning, saveErr := validateAndSaveBrowserCredentials(ctx, creds, slackClient, keychain.Save)
 		if saveErr != nil {
 			return saveErr
 		}
 		fmt.Fprintf(stdout, "✓ Credentials saved for workspace %q\n", creds.Workspace)
-		if warning != "" {
-			fmt.Fprintln(stdout, warning)
+		for _, notice := range []string{warning, retireSameOrganization(saved, keychainLoginStore{})} {
+			if notice != "" {
+				fmt.Fprintln(stdout, notice)
+			}
 		}
 		return nil
 	}

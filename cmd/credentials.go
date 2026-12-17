@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -128,7 +129,8 @@ func (r credentialResolver) loadOrGridOwner(workspace string) (keychain.Entry, e
 	if err != nil {
 		return keychain.Entry{}, fmt.Errorf("listing saved workspaces: %w", err)
 	}
-	if owner, ok := gridOwnerOf(entries, workspace); ok {
+	def, _ := r.resolveDefault()
+	if owner, ok := gridOwnerOf(entries, workspace, def); ok {
 		return owner, nil
 	}
 	return keychain.Entry{}, keychain.ErrNotFound
@@ -157,23 +159,34 @@ func (r credentialResolver) refreshGridOwner(entries []keychain.Entry, workspace
 		if err := r.save(latest); err != nil {
 			slog.Debug("could not save refreshed Enterprise Grid workspaces", "workspace", entry.Workspace, "err", err)
 		}
-		if _, ok := gridOwnerOf([]keychain.Entry{latest}, workspace); ok {
+		if _, ok := gridOwnerOf([]keychain.Entry{latest}, workspace, ""); ok {
 			return latest, true
 		}
 	}
 	return keychain.Entry{}, false
 }
 
-func gridOwnerOf(entries []keychain.Entry, workspace string) (keychain.Entry, bool) {
+// gridOwnerOf returns the saved entry whose grid list names workspace. Several
+// entries of one organization (e.g. the org host and a member workspace) can
+// list it, and one of them may hold a token Slack no longer accepts; the
+// entry saved under preferred (the default workspace) wins so the order of
+// the Keychain index never decides which token is used.
+func gridOwnerOf(entries []keychain.Entry, workspace, preferred string) (keychain.Entry, bool) {
 	workspace = strings.TrimSuffix(workspace, ".")
+	var owner keychain.Entry
+	found := false
 	for _, entry := range entries {
-		for _, sibling := range entry.GridWorkspaces {
-			if strings.EqualFold(sibling, workspace) {
-				return entry, true
-			}
+		if !slices.ContainsFunc(entry.GridWorkspaces, func(s string) bool { return strings.EqualFold(s, workspace) }) {
+			continue
+		}
+		if strings.EqualFold(entry.Workspace, preferred) {
+			return entry, true
+		}
+		if !found {
+			owner, found = entry, true
 		}
 	}
-	return keychain.Entry{}, false
+	return owner, found
 }
 
 func sameDomains(a, b []string) bool {

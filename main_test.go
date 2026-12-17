@@ -365,3 +365,49 @@ func TestValidateAndSaveBrowserCredentials_enterpriseOrgSavesAuthTeam(t *testing
 		t.Fatalf("TeamID = %q, want auth.test team for the next login", got.TeamID)
 	}
 }
+
+type fakeLoginStore struct {
+	entries map[string]keychain.Entry
+	def     string
+}
+
+func (f *fakeLoginStore) List() ([]keychain.Entry, []string, error) {
+	out := make([]keychain.Entry, 0, len(f.entries))
+	for _, entry := range f.entries {
+		out = append(out, entry)
+	}
+	return out, nil, nil
+}
+func (f *fakeLoginStore) Delete(ws string) error      { delete(f.entries, ws); return nil }
+func (f *fakeLoginStore) GetDefault() (string, error) { return f.def, nil }
+func (f *fakeLoginStore) SetDefault(ws string) error  { f.def = ws; return nil }
+
+// A login that lands on a member workspace supersedes the organization's
+// older entry (and its default) but leaves other organizations alone.
+func TestRetireSameOrganization(t *testing.T) {
+	saved := keychain.Entry{Workspace: "acme-eng.slack.com", EnterpriseID: "E1"}
+	store := &fakeLoginStore{
+		entries: map[string]keychain.Entry{
+			saved.Workspace:             saved,
+			"acme.enterprise.slack.com": {Workspace: "acme.enterprise.slack.com", EnterpriseID: "E1"},
+			"other.slack.com":           {Workspace: "other.slack.com", EnterpriseID: "E2"},
+		},
+		def: "acme.enterprise.slack.com",
+	}
+	notice := retireSameOrganization(saved, store)
+	if _, ok := store.entries["acme.enterprise.slack.com"]; ok {
+		t.Fatal("same-organization entry kept")
+	}
+	if _, ok := store.entries[saved.Workspace]; !ok {
+		t.Fatal("saved entry removed")
+	}
+	if _, ok := store.entries["other.slack.com"]; !ok {
+		t.Fatal("other organization's entry removed")
+	}
+	if store.def != saved.Workspace {
+		t.Fatalf("default = %q, want %q", store.def, saved.Workspace)
+	}
+	if !strings.Contains(notice, "acme.enterprise.slack.com") {
+		t.Fatalf("notice = %q, want removed workspace named", notice)
+	}
+}

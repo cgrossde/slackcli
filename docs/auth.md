@@ -28,6 +28,7 @@ Process:
 - Extracts Slack's `d` cookie and the optional DBSC-bound `dbd` cookie via `Network.getCookies`, including the `dbd` domain, path, and expiry.
 - Calls `auth.test` with the extracted credentials before changing Keychain. Rejected credentials are not saved and do not replace a previous valid entry.
 - Saves the token and cookies to the macOS Keychain as a single generic-password item keyed by workspace domain: service `slackcli.bound` for signed release builds (readable only by slackcli; other programs get a password prompt), service `slackcli` for development builds. Release builds move existing `slackcli` items on first use. See ARCHITECTURE.md → Authentication Flow.
+- Keeps one entry per Enterprise organization: after a validated save, removes every other saved entry with the same `enterprise_id` (for example an older `acme.enterprise.slack.com` entry when the login saved `acme-eng.slack.com`) and prints a notice per removed workspace. A removed default moves to the new entry. Removal failures are printed as warnings with the `auth logout` command; the new credentials stay saved.
 - Also calls `client.TeamID(ctx, workspace)` (via `client.userBoot`) and saves the per-workspace team ID (`team_id` field) to the Keychain entry.
 - Closes a browser launched by slackcli through CDP `Browser.close` and waits for it to exit so profile-backed cookies and DBSC state are flushed. Force-kill is the timeout fallback.
 - Timeout: 5 minutes. After 5 minutes, the operation aborts with an error.
@@ -121,7 +122,7 @@ Flags:
 
 - `--workspace` (optional) — Workspace domain to set as default. Omit to print the resolved default.
 
-Enterprise Grid: the default, like `--workspace`, may name any workspace in a saved organization (for example `acme-eng.slack.com` when credentials are saved for `acme.enterprise.slack.com`). Commands look for credentials in this order: the entry saved under that exact name; the saved entry whose `grid_workspaces` lists it; the same after refreshing every saved entry's `grid_workspaces` from Slack (the refreshed lists are saved); the default workspace. When the stored default itself has no credentials and exactly one workspace is saved, commands use that workspace, make it the default, and print a notice. An explicit `--workspace` never changes the default. When nothing matches, the error lists the saved workspaces and the commands that fix it.
+Enterprise Grid: the default, like `--workspace`, may name any workspace in a saved organization (for example `acme-eng.slack.com` when credentials are saved for `acme.enterprise.slack.com`). Commands look for credentials in this order: the entry saved under that exact name; the saved entry whose `grid_workspaces` lists it (when several do, the default workspace's entry wins); the same after refreshing every saved entry's `grid_workspaces` from Slack (the refreshed lists are saved); the default workspace. When the stored default itself has no credentials and exactly one workspace is saved, commands use that workspace, make it the default, and print a notice. An explicit `--workspace` never changes the default. When nothing matches, the error lists the saved workspaces and the commands that fix it.
 
 Behaviour:
 
