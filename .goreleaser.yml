@@ -47,6 +47,7 @@ builds:
     ldflags:
       - -s -w
       - -X github.com/cgrossde/slackcli/cmd.version={{.Version}}
+
 archives:
   - formats: [tar.gz]
     format_overrides:
