@@ -1,14 +1,14 @@
 # slackcli
 
-A Unix CLI tool that gives an AI agent programmatic access to Slack — reading messages, searching, posting, and watching the real-time feed — using browser-extracted credentials. No Slack app or bot token required.
+A cross-platform CLI tool that gives an AI agent programmatic access to Slack — reading messages, searching, posting, and watching the real-time feed — using browser-extracted credentials. No Slack app or bot token required.
 
 ## How it works
 
-`slackcli auth login` opens a browser window, intercepts the session token (`xoxc`) and cookie (`xoxd`) from the running Slack web app, and saves them to the macOS Keychain. Every subsequent command loads those credentials and makes API calls exactly as the browser would.
+`slackcli auth login` opens a browser window, intercepts the session token (`xoxc`) and cookie (`xoxd`) from the running Slack web app, and saves them to the macOS Keychain or Windows Credential Manager. Every subsequent command loads those credentials and makes API calls exactly as the browser would.
 
 ## Requirements
-
 - macOS (Keychain storage)
+- Windows 10/11 (Credential Manager storage)
 - Go 1.21+
 - A Chromium-based browser such as Chrome, Edge, Chromium, Brave, Vivaldi, or Opera (for `auth login`)
 
@@ -25,6 +25,27 @@ brew install slackcli
 Homebrew installs the binary to `/opt/homebrew/bin` and wires up shell completions automatically. Run `brew upgrade slackcli` (or `brew upgrade`) to get new versions.
 
 **Note:** the Homebrew build ships with an empty write allowlist — `send`, `react`, `delete`, `forward`, and `snippet` will refuse to write until you build from source with your own allowlist (see below). The one exception, the [send key](#send-key), works only in signed builds such as this one.
+
+### Windows
+
+Download the Windows zip from the [latest release](https://github.com/cgrossde/slackcli/releases), then in PowerShell:
+
+```powershell
+Unblock-File .\slackcli_windows_amd64.zip
+Expand-Archive .\slackcli_windows_amd64.zip -DestinationPath C:\SAPDevelop\slackcli
+cd C:\SAPDevelop\slackcli
+.\slackcli.exe setup
+```
+
+`setup` copies the executable to `%LOCALAPPDATA%\Programs\slackcli` (falling back to `C:\SAPDevelop\slackcli`) and adds it to your user PATH. Use `slackcli setup --no-install` to skip this step or `slackcli setup --install-dir <folder>` to choose a folder. Windows SmartScreen may warn because releases are unsigned; choose **More info → Run anyway** only when you downloaded the official release. Windows uses Credential Manager. The send key is unavailable on Windows; `send` and `react` remain limited to the write allowlist.
+
+PowerShell smoke test:
+
+1. `Get-Command .\slackcli.exe`
+2. `.\slackcli.exe version`
+3. `.\slackcli.exe auth login --workspace <workspace>`
+4. `.\slackcli.exe auth status --workspace <workspace>`
+5. `.\slackcli.exe open --print <message-url>`
 
 ### Go install
 

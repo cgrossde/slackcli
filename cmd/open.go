@@ -355,22 +355,31 @@ func teamIDFor(workspace string) (string, error) {
 // stderrSink lets tests redirect the warning above. Production uses os.Stderr.
 var stderrSink io.Writer = os.Stderr
 
-// launch runs the macOS `open` command on url, or returns the URL for printing
-// when flags.Print is true. Printing always succeeds; launching is gated to
-// macOS — slackcli is a Mac-only tool, but we prefer a clear error to a
-// silent no-op on other platforms.
+// launch runs the platform desktop URL handler, or returns the URL for
+// printing when flags.Print is true.
 func launch(url string, flags OpenFlags) (string, error) {
 	if flags.Print {
 		return url + "\n", nil
 	}
-	if runtime.GOOS != "darwin" {
-		return "", fmt.Errorf("open: only macOS is supported (got %s); use --print to emit the URL", runtime.GOOS)
+	name, args, err := launchSpec(runtime.GOOS, url)
+	if err != nil {
+		return "", err
 	}
-	cmd := exec.Command("/usr/bin/open", url)
-	if err := cmd.Run(); err != nil {
+	if err := exec.Command(name, args...).Run(); err != nil {
 		return "", fmt.Errorf("open: launching %s: %w", url, err)
 	}
 	return url + "\n", nil
+}
+
+func launchSpec(goos, url string) (string, []string, error) {
+	switch goos {
+	case "darwin":
+		return "/usr/bin/open", []string{url}, nil
+	case "windows":
+		return "rundll32.exe", []string{"url.dll,FileProtocolHandler", url}, nil
+	default:
+		return "", nil, fmt.Errorf("open: only macOS and Windows are supported (got %s); use --print to emit the URL", goos)
+	}
 }
 
 // isPlainName reports whether s looks like a bare Slack channel name without

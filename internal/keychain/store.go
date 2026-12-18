@@ -44,7 +44,7 @@ func releaseRequirement() string {
 
 // secrets returns the store for this process, chosen once.
 var secrets = sync.OnceValue(func() secretStore {
-	return selectStore(boundService, legacyService)
+	return platformStore()
 })
 
 // selectStore binds items to the binary only for a Developer-ID-signed

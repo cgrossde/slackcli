@@ -12,6 +12,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/cgrossde/slackcli/internal/install"
 	"github.com/cgrossde/slackcli/internal/keychain"
 	"github.com/cgrossde/slackcli/internal/slack"
 )
@@ -26,6 +27,8 @@ type setupFlags struct {
 	InstallSkill   bool
 	UninstallSkill bool
 	NoSkill        bool
+	NoInstall      bool
+	InstallDir     string
 }
 
 // NewSetupCmd returns the `slackcli setup` command.
@@ -40,7 +43,11 @@ func NewSetupCmd(out io.Writer, loginFn LoginFunc, skillContent []byte) *cobra.C
 		Short: "First-time setup wizard (auth + Claude skill install)",
 		Long: `Guided setup in two steps:
   1. Log in to Slack (skipped if credentials are already valid)
-  2. Install the Claude/OpenCode skill`,
+  2. Install the Claude/OpenCode skill
+
+On Windows, setup first copies slackcli.exe to %LOCALAPPDATA%\Programs\slackcli
+(falling back to C:\SAPDevelop\slackcli) and adds that folder to the user PATH.
+Skip it with --no-install or choose the folder with --install-dir.`,
 		Example: `  slackcli setup                   # full wizard
   slackcli setup --install-skill    # install (or update) the skill only
   slackcli setup --uninstall-skill  # remove the skill`,
@@ -60,6 +67,12 @@ func NewSetupCmd(out io.Writer, loginFn LoginFunc, skillContent []byte) *cobra.C
 			}
 
 			fmt.Fprintln(out, "Welcome to slackcli — let's get you set up.")
+			if install.Supported && !flags.NoInstall {
+				setupDivider(out, "Install (Windows)")
+				if err := setupInstall(ctx, out, flags.InstallDir); err != nil {
+					return err
+				}
+			}
 
 			// ── Step 1: Auth ─────────────────────────────────────────────────
 			setupDivider(out, "Step 1 of 2 — Slack Login")
@@ -112,6 +125,8 @@ func NewSetupCmd(out io.Writer, loginFn LoginFunc, skillContent []byte) *cobra.C
 	c.Flags().BoolVar(&flags.InstallSkill, "install-skill", false, "Install the embedded skill to ~/.claude/skills/slackcli/SKILL.md")
 	c.Flags().BoolVar(&flags.UninstallSkill, "uninstall-skill", false, "Remove the installed skill")
 	c.Flags().BoolVar(&flags.NoSkill, "no-skill", false, "Skip skill installation")
+	c.Flags().BoolVar(&flags.NoInstall, "no-install", false, "Skip Windows binary installation")
+	c.Flags().StringVar(&flags.InstallDir, "install-dir", "", "Install Windows binary to this folder")
 
 	return c
 }

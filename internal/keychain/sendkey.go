@@ -18,10 +18,8 @@ import (
 
 const sendKeyAccount = "__send_key__"
 
-// ErrSendKeyUnsupported is returned when this binary cannot keep a send key:
-// only the Developer-ID-signed release build can create a Keychain item that
-// other programs cannot read silently.
-var ErrSendKeyUnsupported = errors.New("the send key needs the signed slackcli release build (Homebrew or GitHub release)")
+// ErrSendKeyUnsupported is returned when this binary cannot keep a send key.
+var ErrSendKeyUnsupported = errors.New(sendKeyUnsupportedMessage)
 
 func sendKeyStore() (secretStore, error) {
 	if !bindingAvailable() {

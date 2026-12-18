@@ -64,6 +64,7 @@ slackcli auth send-key --clear    # remove
 Each change first asks for Touch ID or your login password ("slackcli wants to create a new Slack send key. Approve only if you started this yourself."). Cancel or failure leaves the stored key unchanged and exits non-zero. Creating or rotating refuses when stdout is not a terminal; run it yourself, never through an agent, because whatever the agent sees ends up in its transcript. See [`auth.md` → auth send-key](auth.md#auth-send-key).
 
 The key is stored in the binary-bound Keychain item (service `slackcli.bound`, account `__send_key__`) that only the signed slackcli release can read. Unsigned builds (`go install`, `go build`) refuse to create, read, or accept a send key.
+On Windows, the send key is unavailable because Credential Manager has no per-binary access control. `send` and `react` therefore remain limited to the write allowlist.
 
 ### Use
 

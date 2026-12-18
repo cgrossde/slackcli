@@ -1,6 +1,6 @@
 # auth
 
-The auth command group manages authentication with Slack workspaces. Credentials are stored in the macOS Keychain and reused across CLI invocations.
+The auth command group manages authentication with Slack workspaces. Credentials are stored in the macOS Keychain or Windows Credential Manager and reused across CLI invocations.
 
 ## auth login
 
@@ -27,7 +27,7 @@ Process:
 - Enterprise organizations (`--workspace acme.enterprise.slack.com`): after sign-in Slack shows the Workspace Directory, which holds no token. Once the tab is signed in on the organization host, the CLI opens a workspace itself, giving each step a few seconds: (1) `app.slack.com/client/<team_id>` for the workspace saved by the previous login, (2) `app.slack.com/client`, which reopens the browser profile's last workspace, (3) the first workspace listed in the directory. It never navigates while the tab is on a sign-in, SSO, or identity-provider page. Choosing a workspace by hand also works. Login saves the `auth.test` team ID when `client.userBoot` cannot map the organization host to a workspace, so the next reauth reopens the same workspace.
 - Extracts Slack's `d` cookie and the optional DBSC-bound `dbd` cookie via `Network.getCookies`, including the `dbd` domain, path, and expiry.
 - Calls `auth.test` with the extracted credentials before changing Keychain. Rejected credentials are not saved and do not replace a previous valid entry.
-- Saves the token and cookies to the macOS Keychain as a single generic-password item keyed by workspace domain: service `slackcli.bound` for signed release builds (readable only by slackcli; other programs get a password prompt), service `slackcli` for development builds. Release builds move existing `slackcli` items on first use. See ARCHITECTURE.md → Authentication Flow.
+- Saves the token and cookies to the macOS Keychain or Windows Credential Manager as one generic-password/generic credential item keyed by workspace domain. macOS release builds use service `slackcli.bound`; development builds use `slackcli`. Windows uses Credential Manager target `slackcli:<workspace>`. See ARCHITECTURE.md → Authentication Flow.
 - Keeps one entry per Enterprise organization: after a validated save, removes every other saved entry with the same `enterprise_id` (for example an older `acme.enterprise.slack.com` entry when the login saved `acme-eng.slack.com`) and prints a notice per removed workspace. A removed default moves to the new entry. Removal failures are printed as warnings with the `auth logout` command; the new credentials stay saved.
 - Also calls `client.TeamID(ctx, workspace)` (via `client.userBoot`) and saves the per-workspace team ID (`team_id` field) to the Keychain entry.
 - Closes a browser launched by slackcli through CDP `Browser.close` and waits for it to exit so profile-backed cookies and DBSC state are flushed. Force-kill is the timeout fallback.
@@ -191,10 +191,11 @@ Flags:
 
 Process:
 
-- Refuses on builds that cannot keep a binary-bound Keychain item (anything but the signed release), before asking for approval.
+- On Windows, refuses with a send-key-unavailable message because Credential Manager has no binary-bound access control; `send` and `react` remain limited to the write allowlist.
+- On macOS, refuses on builds that cannot keep a binary-bound Keychain item (anything but the signed release), before asking for approval.
 - Create and rotate refuse when stdout is not a terminal.
 - Asks for Touch ID or the login password through LocalAuthentication (`LAPolicyDeviceOwnerAuthentication`). Cancel or failure exits non-zero and leaves the key unchanged.
-- Create and rotate generate 32 random bytes (`crypto/rand`), store them base64url-encoded under account `__send_key__` in service `slackcli.bound`, and print the key once on the first output line.
+- Create and rotate generate 32 random bytes (`crypto/rand`), store them base64url-encoded under account `__send_key__` in service `slackcli.bound`, and print the key once on the first output line on macOS.
 
 ## Implementation notes
 

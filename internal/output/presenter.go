@@ -7,7 +7,7 @@
 // unaffected.
 //
 // The three mechanisms:
-//   - Overflow: truncate large output and write the full content to /tmp,
+//   - Overflow: truncate large output and write the full content to the OS temp directory,
 //     returning a path hint the agent can explore with grep/tail.
 //   - Metadata footer: append [exit:N | Xms] to every response on stdout.
 //   - stderr pass-through: errors are written to the real stderr writer.
@@ -109,8 +109,8 @@ func overflow(stdout string) string {
 	return b.String()
 }
 
-// writeTempFile writes content to a uniquely named file under
-// /tmp/slackcli-output/ and returns the path. Returns empty string on error.
+// writeTempFile writes content to a uniquely named file under the OS temp
+// directory's slackcli-output folder and returns the path. Returns empty string on error.
 func writeTempFile(content string) string {
 	dir := filepath.Join(os.TempDir(), "slackcli-output")
 	if err := os.MkdirAll(dir, 0o700); err != nil {

@@ -5,7 +5,7 @@ Before writing any code, read `CODING-INSTRUCTIONS.md`.
 
 ## Project purpose
 
-`slackcli` is a Unix CLI tool that gives an AI agent programmatic access to Slack — reading messages, searching, posting — using browser-extracted credentials (xoxc token plus `d` and optional DBSC-bound `dbd` cookies). No Slack app or bot token required.
+`slackcli` is a cross-platform CLI tool that gives an AI agent programmatic access to Slack — reading messages, searching, posting — using browser-extracted credentials (xoxc token plus `d` and optional DBSC-bound `dbd` cookies). No Slack app or bot token required.
 
 The intended caller is an LLM agent. Every design decision must serve that caller first.
 
@@ -61,7 +61,7 @@ On failure, stderr is always included:
 [exit:1 | 3ms]
 ```
 
-Output exceeding ~200 lines or ~50KB is truncated; the full content is written to `/tmp/slackcli-output-N.txt` with a grep/tail hint appended.
+Output exceeding ~200 lines or ~50KB is truncated; the full content is written under the OS temporary directory (`%TEMP%\slackcli-output\` on Windows, `/tmp/slackcli-output/` on Unix) with a grep/tail hint appended.
 
 ### JSON mode (`--json`)
 

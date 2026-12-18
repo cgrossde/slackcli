@@ -7,7 +7,8 @@ before:
     - go mod tidy
 
 builds:
-  - main: .
+  - id: darwin
+    main: .
     binary: slackcli
     env:
       # cgo links Security.framework so release binaries own their keychain
@@ -28,8 +29,29 @@ builds:
       # Team that signs releases; enables binary-bound keychain items. Empty in snapshots.
       - -X github.com/cgrossde/slackcli/internal/keychain.teamID={{ envOrDefault "MACOS_TEAM_ID" "" }}
 
+  # No Keychain binding on Windows: pure Go, cross-compiled on the macOS
+  # runner, unsigned (see README).
+  - id: windows
+    main: .
+    binary: slackcli
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    ldflags:
+      - -s -w
+      - -X github.com/cgrossde/slackcli/cmd.version={{.Version}}
 archives:
   - formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
     name_template: "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}"
     files:
       - completions/*
@@ -39,6 +61,7 @@ notarize:
     # Mandatory for releases: missing or empty secrets fail the build.
     # Local snapshot builds (goreleaser build --snapshot) skip signing.
     - enabled: '{{ not .IsSnapshot }}'
+      ids: [darwin]
       sign:
         certificate: "{{.Env.MACOS_SIGN_P12}}"
         password: "{{.Env.MACOS_SIGN_PASSWORD}}"

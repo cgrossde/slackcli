@@ -112,8 +112,8 @@ func TestIsPlainName(t *testing.T) {
 		{"ops_team_v2", true},
 		{"alice.bob", true},
 		{"", false},
-		{"Caps", false},      // upper-case → looks like an ID prefix, not a name
-		{"#hash", false},     // leading # is stripped before this check
+		{"Caps", false},  // upper-case → looks like an ID prefix, not a name
+		{"#hash", false}, // leading # is stripped before this check
 		{"with space", false},
 		{"slash/path", false},
 	}
@@ -139,6 +139,19 @@ func TestLaunch_printReturnsURL(t *testing.T) {
 	want := "slack://channel?team=T1&id=C1\n"
 	if got != want {
 		t.Errorf("got %q, want %q", got, want)
+	}
+}
+func TestLaunchSpec_windowsUsesRundll32(t *testing.T) {
+	name, args, err := launchSpec("windows", "slack://channel?team=T1&id=C1")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if name != "rundll32.exe" {
+		t.Fatalf("name = %q, want rundll32.exe", name)
+	}
+	want := []string{"url.dll,FileProtocolHandler", "slack://channel?team=T1&id=C1"}
+	if strings.Join(args, "\x00") != strings.Join(want, "\x00") {
+		t.Fatalf("args = %q, want %q", args, want)
 	}
 }
 

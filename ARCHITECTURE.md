@@ -57,7 +57,7 @@ Applied after execution completes. Never touches execution logic.
 If output exceeds 200 lines or 50KB:
 
 1. Truncate to first 200 lines (rune-safe — no broken UTF-8)
-2. Write full output to `/tmp/slackcli-output-{n}.txt`
+2. Write full output under the OS temporary directory (`%TEMP%\slackcli-output\` on Windows, `/tmp/slackcli-output/` on Unix)
 3. Append overflow notice with `grep`/`tail` hints
 
 ```
@@ -122,10 +122,13 @@ Renewal launches installed Chromium in unified headless mode with the persistent
 |---|---|---|---|
 | Release: valid signature satisfying `identifier "slackcli"` + Developer ID Application, the team ID injected at build time via `-X …/internal/keychain.teamID` (checked at runtime with `SecCodeCheckValidity` on itself) | Security.framework via cgo (`framework_darwin.go`) | `slackcli.bound` | Trusts the slackcli designated requirement only: every signed slackcli version reads silently; any other program, including `/usr/bin/security`, gets the macOS password prompt |
 | Dev (`go build`, ad-hoc or unsigned), `CGO_ENABLED=0`, and `go test` binaries | `/usr/bin/security` CLI (`store_cli.go`) | `slackcli` (legacy) | Trusts `security`, so any process running as the user can read it silently |
+| Windows (amd64/arm64, unsigned) | Windows Credential Manager (`store_windows.go`) | Generic target `slackcli:<account>` | Any same-user process can read it; no binary-bound send key |
 
 Dev builds stay on the CLI because an ad-hoc signature changes with every build, so a bound item would prompt after each rebuild. The release check is a runtime signature check, not a build flag, so it holds only for binaries that can actually keep the binding.
 
 **Migration** (`migratingStore`, release only): reads go to `slackcli.bound`. On a miss, the account is read from the legacy service through `security` (silent, it created the item), written as a bound item, and the legacy item is deleted. Writes go to the bound service and delete any legacy copy (e.g. one recreated by a downgraded version). Deletes remove both.
+
+Windows credential blobs are limited to 2560 bytes; realistic Slack entries are validated against that limit before `CredWriteW`. The send key remains unavailable on Windows because Credential Manager cannot enforce per-binary access.
 
 `security -w` prints secrets containing non-ASCII bytes as hex; `cliStore.get` decodes that form.
 
@@ -156,6 +159,10 @@ slackcli/
 │   ├── emoji.go                 list custom emoji (emoji.list)
 │   ├── emoji_test.go
 │   ├── iterm2.go                iTerm2 inline image protocol, terminal size detection
+│   ├── iterm2_unix.go            Unix terminal pixel sizing
+│   ├── iterm2_windows.go         Windows terminal sizing fallback
+│   ├── tty_other.go              controlling terminal via /dev/tty
+│   ├── tty_windows.go            visible CONIN$ console prompts
 │   ├── iterm2_test.go
 │   ├── live.go                  stream real-time WebSocket events
 │   ├── live_test.go
@@ -195,6 +202,7 @@ slackcli/
 │   ├── session/
 │   │   └── session.go           expiry policy, renewal lock, Keychain update and Enterprise propagation
 │   ├── filelock/                context-aware cross-process advisory locks
+│   ├── install/                 Windows self-install and user PATH update
 │   ├── slack/
 │   │   ├── client.go            HTTP client with cookie injection; FetchFileBytes, GetFileInfo
 │   │   ├── session_transport.go automatic cookie injection, one-403 HTTP retry and request replay
@@ -222,6 +230,9 @@ slackcli/
 │   │   ├── sendkey.go           LoadSendKey, SaveSendKey, DeleteSendKey (binary-bound store only)
 │   │   ├── store.go             secretStore seam, release detection, migratingStore (legacy → binary-bound)
 │   │   ├── store_cli.go         cliStore: /usr/bin/security (dev builds, migration source)
+│   │   ├── store_other.go        macOS platform store selector
+│   │   ├── store_windows.go      Windows Credential Manager via advapi32
+│   │   ├── credsize.go           2560-byte Credential Manager blob limit
 │   │   ├── framework_darwin.go  frameworkStore + selfSatisfies via Security.framework (cgo)
 │   │   ├── framework_other.go   stub when cgo or darwin is absent
 │   │   └── selftest.go, selftest/  manual signing experiment (build tag keychainselftest only)

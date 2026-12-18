@@ -1,7 +1,9 @@
 // Package keychain stores and retrieves slackcli credentials in the macOS
-// system Keychain. Each workspace gets one generic-password item:
+// system Keychain or Windows Credential Manager. Each workspace gets one
+// generic-password/generic-credential item:
 //
-//	service  = "slackcli.bound" (signed release) or "slackcli" (dev builds, legacy)
+//	service  = "slackcli.bound" (signed macOS release) or "slackcli" (dev builds)
+//	target   = "slackcli:<account>" on Windows
 //	account  = workspace domain (e.g. "myorg.slack.com")
 //	password = JSON-encoded Entry
 //

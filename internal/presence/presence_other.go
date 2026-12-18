@@ -1,4 +1,4 @@
-//go:build !darwin || !cgo
+//go:build (!darwin || !cgo) && !windows
 
 // Package presence asks the person at the Mac to confirm an action through
 // LocalAuthentication (Touch ID, or the login password as fallback).

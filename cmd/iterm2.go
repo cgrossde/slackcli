@@ -10,8 +10,6 @@ import (
 	_ "image/png"
 	"os"
 	"strings"
-
-	"golang.org/x/sys/unix"
 )
 
 // iTerm2InlineImage returns the ESC sequence that renders data as an inline
@@ -57,22 +55,6 @@ func supportsInlineImages() bool {
 // inline rendering (image/png, image/jpeg, image/gif, image/webp, etc.).
 func isImageMIME(mimeType string) bool {
 	return strings.HasPrefix(mimeType, "image/")
-}
-
-// termPixelWidth returns the terminal's pixel width and column count by
-// querying /dev/tty via TIOCGWINSZ. Returns (0, 0, false) if the query fails
-// (e.g. not running in a real terminal, or pixel dimensions are unavailable).
-func termPixelWidth() (pxWidth, cols int, ok bool) {
-	tty, err := os.Open("/dev/tty")
-	if err != nil {
-		return 0, 0, false
-	}
-	defer tty.Close()
-	ws, err := unix.IoctlGetWinsize(int(tty.Fd()), unix.TIOCGWINSZ)
-	if err != nil || ws.Col == 0 || ws.Xpixel == 0 {
-		return 0, 0, false
-	}
-	return int(ws.Xpixel), int(ws.Col), true
 }
 
 // imageNaturalPct returns the percentage of terminal width that the image
